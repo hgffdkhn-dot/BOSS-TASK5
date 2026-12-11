@@ -25,6 +25,8 @@ check(){ if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (期望 '$3' 实际 '$2'
 UID_NOW=$(id -u)
 ROOT=$([ "$UID_NOW" -eq 0 ] && echo 1 || echo 0)
 TEST_DIR=/tmp/boss-test
+. "$(dirname "$0")/_cleanup.sh"
+trap 'boss_cleanup_mounts "$TEST_DIR"' EXIT
 
 # make test 的产物名就是 build/boss（CI 按这个名字取件），所以它现在会无条件
 # 重新链接、不会再留下上一份；先 clean 只为清掉 payload 之类其它残留。

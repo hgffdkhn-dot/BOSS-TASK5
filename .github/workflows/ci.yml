@@ -57,6 +57,61 @@ jobs:
           echo "--- rc 去注释后的指令行 ---"
           sed 's/#.*$//' payload/init.boss.rc | grep -v '^[[:space:]]*$' || true
 
+  # 这一组以前**完全不在 CI 里**：脚本写好了、本地能跑，但没人替你跑。
+  # 于是"任务2/4 的验收"只存在于文档里，改坏了也不会有人知道。
+  suites:
+    name: 任务套件（组件 / 隐藏 / 无改 / SELinux / 接管 / IPC / 差分）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 这些脚本都是"编一份自己的夹具再跑"（BOSS_DIR 指向 /tmp）。
+      # 缺 Rust 静态库时夹具编不出来，症状是脚本静默 SKIP 或一串
+      # undefined reference——两种情况都真的发生过（contract_test 就曾
+      # 因为编不过而"绿"了很久）。所以先显式建库。
+      - name: 准备 Rust 核心
+        run: |
+          cargo build --release --manifest-path rust/Cargo.toml
+          ls -l rust/target/release/libboss_core.a
+
+      - name: 组件（resetprop / boot / module / sepolicy）
+        run: bash tools/component_test.sh
+
+      - name: 隐藏与挂载痕迹
+        run: bash tools/hide_test.sh
+
+      - name: 无修改系统逻辑（systemless）
+        run: bash tools/systemless_test.sh
+
+      - name: SELinux（降级链与尽力而为语义）
+        run: bash tools/selinux_test.sh
+
+      - name: init 接管（布局探测 / hijack-prep）
+        run: bash tools/hijack_test.sh
+
+      - name: 第二阶段 init（stage2）
+        run: bash tools/stage2_test.sh
+
+      - name: CLI 输出契约（App 解析器护栏）
+        run: bash tools/contract_test.sh
+
+      - name: IPC 链路（协议布局 + 端到端）
+        run: bash tools/run_ipc_test.sh
+
+      - name: manager 放行与授权弹窗
+        run: bash tools/manager_flow_test.sh
+
+      # 差分是"性能优化不许改行为"的唯一硬证据：同一批输入下
+      # Rust 引擎与冻结的 C 参考实现必须逐字节相同。
+      - name: Rust/C 差分（策略 325 组 + 挂载表）
+        run: bash tests/parity/run.sh
+
+      - name: 失败时打印各测试的日志
+        if: failure()
+        run: |
+          cat /tmp/boss-test/boss.log 2>/dev/null | tail -50 || true
+          dmesg 2>/dev/null | tail -20 || true
+
   strict:
     name: 严格编译（多 -std / -Werror）
     runs-on: ubuntu-latest
@@ -66,16 +121,28 @@ jobs:
       # 修过一次的教训：源码里漏了 feature-test macro 或某个 #include，
       # 在 -std=c11 下才暴露（PATH_MAX、strtok_r、memcpy 这类）。
       # 所以每个标准都编译一遍，并且警告即错误。
+      #
+      # ⚠️ 挂载表解析与策略引擎在 rust/（src/policy.c、src/mntinfo.c 已删），
+      #    直接 cc src/*.c 必须把静态库一起链上，否则全是 undefined reference。
+      #    这里刻意不用 make：make 会把 -Werror 之外的警告策略覆盖掉。
+      - name: 构建 Rust 核心（后面每个编译都要链它）
+        run: |
+          cargo build --release --manifest-path rust/Cargo.toml
+          ls -l rust/target/release/libboss_core.a
+
       - name: 逐个 C 标准编译，警告即错误
         run: |
           for std in c99 c11 c17 gnu99 gnu11 gnu17; do
             echo "--- -std=$std"
             cc -O2 -std=$std -Wall -Wextra -Werror \
-               -DBOSS_DIR='"/tmp/boss-test"' -Isrc src/*.c -ldl -o /tmp/boss-$std
+               -DBOSS_DIR='"/tmp/boss-test"' -Isrc src/*.c \
+               rust/target/release/libboss_core.a -ldl -o /tmp/boss-$std
           done
 
       - name: 不带任何 feature-test macro
-        run: cc -O2 -std=c11 -Wall -Wextra -Werror -Isrc src/*.c -ldl -o /tmp/boss-plain
+        run: |
+          cc -O2 -std=c11 -Wall -Wextra -Werror -Isrc src/*.c \
+             rust/target/release/libboss_core.a -ldl -o /tmp/boss-plain
 
       - name: 静态构建（dlopen 不可用，SELinux 走 /proc/self/attr/exec）
         run: |
@@ -87,7 +154,7 @@ jobs:
         run: |
           clang --version || echo "no clang, skipped"
           clang -O2 -std=c11 -Wall -Wextra -DBOSS_DIR='"/tmp/boss-test"' \
-                -Isrc src/*.c -ldl -o /tmp/boss-clang || true
+                -Isrc src/*.c rust/target/release/libboss_core.a -ldl -o /tmp/boss-clang || true
 
   payload:
     name: payload 端到端（veritpath 实际注入）

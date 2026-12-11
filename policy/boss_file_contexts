@@ -1,15 +1,32 @@
 # BOSS · file_contexts 补丁（任务4）
 #
-# 这份文件的用途有两个，两者都必须对上，否则会出现"标签打不上"或
-# "init 报 unknown type"：
+# ⚠️⚠️ 这份文件**当前不参与任何自动流程**——它是设计稿，不是生效配置。
+#   现状（接手前先读这三条，别照它去改）：
+#     1. `payload/manifest.json` 里 /boss 的 context 是 u:object_r:rootfs:s0，
+#        不是 boss_exec。veritpath 注入时写进 ramdisk file_contexts 的也是
+#        rootfs 那一行——本文件 A) 段说的"必须改成 boss_exec"并**没有**执行。
+#     2. `policy/boss.rule` 里 `allow untrusted_app boss_exec file execute`
+#        是**注释掉的**（约 335 行）。所以谁把 boss 二进制标成 boss_exec，
+#        谁就会得到"shell 调不动 boss"——症状是 su 直接 Permission denied。
+#     3. `boss selinux label` 的默认上下文是硬编码的 u:object_r:boss_file:s0
+#        （src/selinux.c），它不读这个文件。
+#
+#   换句话说：把这份文件接进去需要**同时**改三处（manifest context、
+#   boss.rule 的 execute 允许、以及 label 的默认值），单独改哪一处都会坏。
+#   在没人做这三处之前，保留它只是为了留下"当初为什么这么设计"的依据。
+#
+# ---------------------------------------------------------------------------
+# 设计意图（若要启用，两份用途必须对上）：
 #
 #   A) ramdisk 阶段：veritpath 注入时会把这里匹配 /boss 的那一行写进
 #      ramdisk 的 /file_contexts（manifest 的 files[].context 字段）。
-#      → 所以 manifest.json 里的 "context" 要从 u:object_r:rootfs:s0
-#        改成 u:object_r:boss_exec:s0。
+#      → 启用时必须把 manifest.json 里的 "context" 从 u:object_r:rootfs:s0
+#        改成 u:object_r:boss_exec:s0，并在 boss.rule 里放开 execute。
 #   B) /data 阶段：/data 挂载后，由 `boss selinux label` 递归给
 #      /data/adb/boss 打标签（用 setxattr 直接写 security.selinux，
 #      不依赖 libselinux——静态二进制里没有 dlopen，见接力须知 4.4）。
+#      → 启用时必须给 label 加一个 --context 参数，而不是改默认值
+#        （默认值改成 boss_exec 会让所有 applet symlink 一起变）。
 #
 # ⚠️ 顺序红线：**type 必须先于 file_contexts 存在**。
 #    init 在 selinux_setup 阶段先加载策略、再做 restorecon。如果策略里

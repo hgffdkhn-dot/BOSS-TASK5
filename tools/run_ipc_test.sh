@@ -27,6 +27,14 @@ fi
 BOSS_SRC="${BOSS_SRC:-$ROOT/src}"
 BUILD="$ROOT/build"
 TESTDIR="${BOSS_TEST_DIR:-/tmp/boss-ipc-test}"
+. "$HERE/_cleanup.sh"
+# 抽象 socket 名固定为 @bossd，全机只能有一个 daemon。上一个脚本留下的会让我们连到别人的 BOSS_DIR。
+boss_stop_daemons
+
+# 策略引擎与挂载解析在 rust/（src/policy.c、src/mntinfo.c 已删）。
+# 少了这个库，下面那条 cc 会失败，而失败会被 2>/dev/null 吞成一条 FAIL。
+RUSTLIB="$ROOT/rust/target/release/libboss_core.a"
+[ -f "$RUSTLIB" ] || bash "$ROOT/rust/build.sh" >/dev/null 2>&1
 
 mkdir -p "$BUILD"
 
@@ -58,17 +66,17 @@ if [ ! -f "$BOSS_SRC/daemon.c" ]; then
 fi
 cc -O1 -std=c11 -w -DBOSS_DIR="\"$TESTDIR\"" \
    -o "$BUILD/boss-ipc-fixture" \
-   "$BOSS_SRC"/main.c "$BOSS_SRC"/util.c "$BOSS_SRC"/policy.c "$BOSS_SRC"/pty.c \
+   "$BOSS_SRC"/main.c "$BOSS_SRC"/util.c "$BOSS_SRC"/policy_cli.c "$BOSS_SRC"/pty.c \
    "$BOSS_SRC"/daemon.c "$BOSS_SRC"/client.c "$BOSS_SRC"/bossinit.c \
    "$BOSS_SRC"/applet.c "$BOSS_SRC"/resetprop.c "$BOSS_SRC"/scripts.c \
    "$BOSS_SRC"/module.c "$BOSS_SRC"/sepolicy.c "$BOSS_SRC"/sh.c \
    "$BOSS_SRC"/boot.c "$BOSS_SRC"/selinux.c "$BOSS_SRC"/sepol_backend.c \
-   "$BOSS_SRC"/mntinfo.c "$BOSS_SRC"/systemless.c "$BOSS_SRC"/hide.c \
+   "$BOSS_SRC"/systemless.c "$BOSS_SRC"/hide.c \
    "$BOSS_SRC"/manager.c "$BOSS_SRC"/prompt.c \
-   -ldl 2>/dev/null || {
+   "$RUSTLIB" -ldl 2>/dev/null || {
     echo "FAIL daemon 夹具编译失败（错误打出来，别静默跳过）"
     cc -O1 -std=c11 -DBOSS_DIR="\"$TESTDIR\"" \
-       -o "$BUILD/boss-ipc-fixture" "$BOSS_SRC"/*.c -ldl 2>&1 | tail -20
+       -o "$BUILD/boss-ipc-fixture" "$BOSS_SRC"/*.c "$RUSTLIB" -ldl 2>&1 | tail -20
     exit 1
 }
 BOSS_BIN="$BUILD/boss-ipc-fixture"
@@ -116,7 +124,7 @@ printf 'default = allow\nlog = 1\n' > "$TESTDIR/policy.conf"
 
 "$BOSS_BIN" daemon --foreground >/dev/null 2>&1 &
 DPID=$!
-cleanup() { kill "$DPID" 2>/dev/null; wait "$DPID" 2>/dev/null; }
+cleanup() { kill "$DPID" 2>/dev/null; wait "$DPID" 2>/dev/null; boss_stop_daemons; }
 trap cleanup EXIT
 
 # 等 socket 起来（起不来时不要傻等）

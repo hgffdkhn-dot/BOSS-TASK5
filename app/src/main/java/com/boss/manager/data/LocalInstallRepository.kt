@@ -307,7 +307,7 @@ class LocalInstallRepository(private val app: Context) {
              * 那种校验是自欺欺人，反而给出虚假的安全感。
              * 真正有意义的校验全部在写之前的 preflight 里做完了。
              * 写完之后唯一诚实的说法就是：请重启验证。 */
-            Step(r.ok, "写回完成——请重启，然后看 /proc/1/exe")
+            Step(r.ok, "写回完成——请重启，然后跑 boss init probe 看 HIJACK_ACTIVE")
         }
 
     /** 回退：把备份写回分区。变砖时唯一自救手段。 */

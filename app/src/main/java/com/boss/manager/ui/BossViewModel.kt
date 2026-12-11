@@ -2,6 +2,7 @@ package com.boss.manager.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.boss.manager.core.BossCli
 import com.boss.manager.core.BossIpc
 import com.boss.manager.data.*
 import kotlinx.coroutines.Job
@@ -36,6 +37,16 @@ class BossViewModel : ViewModel() {
 
     private val _modules = MutableStateFlow<List<ModuleInfo>>(emptyList())
     val modules: StateFlow<List<ModuleInfo>> = _modules.asStateFlow()
+
+    /**
+     * 模块挂载计划（`boss module plan`，dry run）。
+     *
+     * 之前模块页那个"刷新"按钮只弹一句 toast、把 plan 置空——它声称的
+     * "结果见下"下面什么都没有，因为 `BossRepository.modulePlan()` 根本没有调用者。
+     * 这里把结果接上：C 侧一直是可用的，缺的只是这一层搬运。
+     */
+    private val _modulePlan = MutableStateFlow<String?>(null)
+    val modulePlan: StateFlow<String?> = _modulePlan.asStateFlow()
 
     private val _policy = MutableStateFlow<PolicySnapshot?>(null)
     val policy: StateFlow<PolicySnapshot?> = _policy.asStateFlow()
@@ -111,6 +122,26 @@ class BossViewModel : ViewModel() {
     }
 
     fun refreshAudit() = work { _audit.value = repo.auditLog() }
+
+    /** 拉一次模块挂载计划。plan 是 dry run，不动系统，可以随时刷。 */
+    fun loadModulePlan() = work {
+        val r = repo.modulePlan()
+        _modulePlan.value = when {
+            r.isDown -> "连不上 bossd——plan 要在 root 侧读挂载表"
+            r.exitCode == 0 -> r.output.ifBlank { "（没有可映射的文件）" }
+            else -> r.output.ifBlank { "plan 失败（退出码 ${r.exitCode}）" }
+        }
+    }
+
+    /** 生成 props.conf 模板（`boss hide props --save-template`）。 */
+    fun savePropsTemplate() = work {
+        val r = repo.hidePropsTemplate()
+        _toast.value = when {
+            r.isDown -> "连不上 bossd"
+            r.exitCode == 0 -> "已写入 $BossCli.DIR/props.conf"
+            else -> "写入失败（${BossIpc.ExitCode.of(r.exitCode).label}）"
+        }
+    }
 
     /** 弹窗轮询只在页面落到前台时开，后台轮询是纯粹的痕迹与耗电。 */
     fun startPromptPolling() {

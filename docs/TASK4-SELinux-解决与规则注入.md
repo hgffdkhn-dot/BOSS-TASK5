@@ -28,7 +28,7 @@
 | **策略内容**（boss 域、需要哪些 allow） | ❌ → ✅ | **任务4**（`policy/boss.rule`） |
 | **注入引擎的分层与尽力而为语义** | ❌ → ✅ | **任务4**（`src/selinux.c`） |
 | **注入时机**（策略加载之前） | ❌ → ✅（接口） | **任务4**（`boss selinux setup`，落点仍在 su 侧 v0.2） |
-| 文件标签（file_contexts / setfilecon） | ❌ → ✅ | **任务4**（`policy/boss_file_contexts` + `boss selinux label`） |
+| 文件标签（file_contexts / setfilecon） | 部分 → ⚠️ | `boss selinux label` 可用（幂等、默认 boss_file）；`policy/boss_file_contexts` 是**设计稿，未接入**——manifest 仍写 rootfs，`boss_exec` 的 execute 规则在 boss.rule 里是注释状态。原因见该文件头 |
 | libsepol 内置后端 | ⚠️ → ✅ **已补齐** | 任务4（见第 3.3，本任务曾经的未完成项） |
 
 任务3 在 `TASK3-组件交付与接力.md` 3.3 里明确写了"不自研 policydb 二进制改写器"，理由是"交出一个没在真机验过的改写器比不做更危险"。**这个判断我接受**，所以引擎选型走的是第 3 节那条路，而不是自己重写 libsepol。
@@ -273,7 +273,13 @@ Android 各版本、各厂商的 type / class / perm 集合都不一样。同一
 
 ## 5. 文件标签
 
-`policy/boss_file_contexts` 给两份用途：
+`policy/boss_file_contexts` 原本设计了两份用途：
+
+> ⚠️ **现状**：只有第二条（`boss selinux label`）是可用的。第一条（ramdisk 的
+> file_contexts）**没有接入**——`payload/manifest.json` 里 /boss 的 context 仍是
+> `u:object_r:rootfs:s0`，且 `boss.rule` 里 `allow untrusted_app boss_exec file execute`
+> 是注释掉的。单独把 context 改成 boss_exec 会让 shell 调不动 boss。
+> 详见 `policy/boss_file_contexts` 的文件头。
 
 - **ramdisk 阶段**：veritpath 把匹配 `/boss` 的条目写进 ramdisk 的 `/file_contexts`（manifest 的 `files[].context`）；
 - **/data 阶段**：`boss selinux label` 递归给 `/data/adb/boss` 打标签。
@@ -398,8 +404,11 @@ SwitchRoot，ramdisk 连同那份 rc 一起消失。
 **所以你的处境会是**：代码写完、单测能过、真机上一次都不执行。
 
 排查方向极易跑偏到"我的挂载逻辑写错了"——不是。**实际是没人拉它起来。**
-最快的判定方法：切根后看 `ls -l /proc/1/exe`，是我们自己就说明劫持成功了，
-是原厂 init 就没成。这比翻日志快得多，那个阶段日志可能一个字节都没有。
+最快的判定方法：`boss init probe` 看 `HIJACK_ACTIVE`（1=bind，2=hexpatch，0=没接管）。
+
+> ⚠️ 勘误：本文早期版本这里写的是"切根后看 `ls -l /proc/1/exe`，是我们自己就说明
+> 劫持成功"。这条**不成立**——`cmd_stage2` 处理完会把执行权交还给备份的原厂 init
+> （`/init.real`），稳定态下 pid 1 本来就不是 boss。所以那个判据永远是"没成"。
 
 **建议把接力须知 5.1.1 作为第一件事**（优先级高于任何新功能）。它只能真机验：
 沙盒里 mount 需要特权，也没有 SwitchRoot 可观察。上机务必带上

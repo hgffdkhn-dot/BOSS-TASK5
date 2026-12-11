@@ -20,6 +20,8 @@ echo "== 构建 =="
 make test >/dev/null 2>&1 || { echo "构建失败"; exit 1; }
 BIN=./build/boss
 TEST_DIR=/tmp/boss-test
+. "$(dirname "$0")/_cleanup.sh"
+trap 'boss_cleanup_mounts "$TEST_DIR"' EXIT
 rm -rf "$TEST_DIR" 2>/dev/null
 mkdir -p "$TEST_DIR"
 

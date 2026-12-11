@@ -44,7 +44,7 @@ Magisk 式 root 管理器 BOSS 的 su 子系统与关键组件：主打**隐蔽�
 
 > ⚠️ **交接时的三条硬约束**（任务5 结束时仍然成立，详见 `docs/HANDOFF-TASK6-客户端.md`）：
 > 1. v0.2 的 init 接管**代码已补齐但只能真机验**。接手一台没验过的机器，
->    第一件事是 `ls -l /proc/1/exe`，**不是写代码**。
+>    第一件事是 `boss init probe`（看 LAYOUT 与 HIJACK_ACTIVE），**不是写代码**。
 > 2. 改任何测试套件后，**root 与非 root 两种身份都要跑一遍**再提交——
 >    CI 的 runner 是非 root，只跑 root 会得出错误结论（这条真红过一次）。
 > 3. 仓库可能还没推上去：本地已 commit + 打 `v0.2.0` tag，
@@ -56,7 +56,8 @@ Magisk 式 root 管理器 BOSS 的 su 子系统与关键组件：主打**隐蔽�
 app/        BOSS 客户端（Kotlin + 一个很小的 JNI 层）—— 任务6
             src/main/cpp/  协议客户端 + JNI 胶水
             src/main/java/ core（协议/CLI 契约）data（解析/仓库）ui（四个页面 + M3 Expressive）
-src/        boss.h / main.c / daemon.c / client.c / policy.c / pty.c / util.c / bossinit.c
+src/        boss.h / main.c / daemon.c / client.c / policy_cli.c / pty.c / util.c / bossinit.c
+rust/       boss-core（挂载表解析 + 策略引擎，编译成 staticlib 链进 build/boss）
             manager.c（任务6：App 身份识别）/ prompt.c（任务6：授权弹窗）
             applet.c（分发）/ resetprop.c（属性改写）/ module.c（模块挂载）
             scripts.c（boot 脚本）/ boot.c（开机编排）/ sepolicy.c（策略工具）/ sh.c（工具集）
@@ -73,12 +74,15 @@ docs/       方案解析与设计、HANDOFF 接力须知、TASK3 交付说明、
 
 两组工作流：
 
-- `ci.yml`（5 个 job）：冒烟端到端（28 项）、**向下兼容（28 项）**、
+- `ci.yml`（6 个 job）：冒烟端到端（28 项）、**向下兼容（28 项）**、
   多 `-std` `-Werror` 严格编译、payload 用 veritpath 实际注入校验、
-  Android 四 ABI 交叉编译 + Bionic 加载校验
+  Android 四 ABI 交叉编译 + Bionic 加载校验、
+  **任务套件**（组件 / 隐藏 / 无改 / SELinux / 接管 / stage2 / CLI 契约 /
+  IPC / manager 弹窗 / Rust-C 差分）——最后这一组以前不在 CI 里，
+  脚本写好了却没人替你跑
 - `components.yml`（2 个 job）：任务3 组件的**深度验收** + 属性区布局断言自检
 - `task5.yml`（2 个 job）：任务5 三套验收（systemless 16 / hide 17 / hijack 9）
-  + 挂载解析"只有一份"的自检
+  + 挂载解析"只有一份"的自检（现在跨 C 与 Rust 一起扫）
 - `task6.yml`（5 个 job）：协议布局断言 / IPC 端到端 / manager+弹窗 / CLI 契约
   + 上游回归（确认任务6 没碰坏 2/3/4/5）
 
@@ -93,7 +97,14 @@ bash tools/hijack_test.sh       # 任务5 补完的 SwitchRoot 劫持布置
 bash tools/run_ipc_test.sh      # 任务6：协议布局断言 + IPC 端到端（两种身份）
 bash tools/manager_flow_test.sh # 任务6：manager 身份 + 授权弹窗（14 项）
 bash tools/contract_test.sh     # 任务6：CLI 输出契约（App 解析器的护栏，18 项）
+bash tools/selinux_test.sh      # 任务4：SELinux 降级链与尽力而为语义（24 项）
+bash tools/stage2_test.sh       # 任务4：第二阶段 init 的编排与回落
+bash tests/parity/run.sh        # Rust 引擎 vs 冻结的 C 参考实现（策略 325 组 + 挂载表）
 ```
+
+> 这些脚本会自己起 daemon、自己建 `/tmp/boss-*` 现场。daemon 用的**抽象** socket
+> 名固定为 `@bossd`（全机一个），所以脚本之间不能并发跑；每个脚本开头都会先停掉
+> 残留的 daemon，收尾也会卸掉自己建的挂载（见 `tools/_cleanup.sh`）。
 
 **编 APK 之前先跑**（不需要 Android SDK）：
 
@@ -170,7 +181,9 @@ adb install app/build/outputs/apk/debug/app-debug.apk
 /data/adb/boss/boss                 bossd 与 su 本体（单二进制多入口）
 /data/adb/boss/policy.conf          授权策略
 /data/adb/boss/boss.log             日志（可关）
-/data/adb/boss/bin/                 busybox 与 applet symlink（App 释放，不进 ramdisk）
+/data/adb/boss/bin/                 applet symlink（install 自动建）；busybox 需自行放置
+                                    —— 仓库与 App 都**不**附带 busybox，
+                                       放 /data/adb/boss/bin/busybox 或复用 Magisk 的
 /data/adb/boss/modules/<id>/        模块（module.prop / system / system.prop / sepolicy.rule …）
 /data/adb/boss/systemless.conf     任务5：声明式"系统改动"清单（单一事实来源）
 /data/adb/boss/systemless.baseline 任务5：只读分区基线快照（verify 用）
@@ -233,9 +246,9 @@ boss ping                       探活
 | 计划项 | 状态 |
 |---|---|
 | 1. boot 分析与注入工具 | ✅ 上游 veritpath 已完成 |
-| 2. su 打造 | ✅ v0.1 已交付；v0.2（2SI init 接管）待做 |
+| 2. su 打造 | ✅ v0.1 + v0.2（2SI init 接管）已交付；v0.2 只能真机验 |
 | 3. 其他关键文件与重要组件 | ✅ 已交付（resetprop / 模块挂载 / boot 脚本 / sepolicy 工具 / 工具集 / 开机编排） |
-| 4. SELinux 解决 | ✅ 已交付（255 条规则 + 引擎 + 早期注入接线，未上真机） |
+| 4. SELinux 解决 | ✅ 已交付（267 条规则 + 引擎 + 早期注入接线 + 幂等打标签，未上真机） |
 | 5. 无修改系统逻辑与特典逻辑 | ✅ 已交付（systemless / hide / hijack 补完，部分需真机验） |
 | 6. BOSS 客户端与对接修补 | ✅ 已交付（App + manager 身份 + 授权弹窗；真机待验）|
 | 7. veritpath App 侧对接 | ✅ 已对接（JNI 库 + 修补页；NDK 编译与真机待验）|
@@ -259,6 +272,14 @@ bind 到 `/sdcard` 遮住内部存储。判定错了用 cmdline `boss_hijack=0/1
 
 已知最大限制：v0.2 的 init 接管（SwitchRoot 劫持）**代码已补齐但只能在真机验**。
 沙盒里能验到"命令拼对了、dry run 无副作用、变砖保护还在"，验不到"切根后真的
-落到 `/system/bin/init`"。上机第一件事：`ls -l /proc/1/exe` 指向我们自己就说明
-劫持成功；指向原厂 init 就没成。务必带上 `boss_selinux=0` 自救路径再上机。
+落到 `/system/bin/init`"。上机第一件事：`boss init probe | grep HIJACK_ACTIVE`
+（1=bind 生效，2=hexpatch 生效，0=没接管）。
+
+> 为什么不再看 `/proc/1/exe`：`cmd_stage2` 做完早期注入后会把执行权**交还**给
+> 备份的原厂 init（`/init.real`），这是设计要求——不交还就是顶替 init，风险更大。
+> 所以稳定态下 pid 1 的 exe 永远是原厂 init，跟接管成没成无关。
+> 唯一能看出端倪的是"它指向哪个 init"：`/init.real` 说明 BOSS 确实被调起过，
+> `/system/bin/init` 说明没被调起。要更硬的证据就用 `boss init probe`。
+
+务必带上 `boss_selinux=0` 自救路径再上机。
 详见 `docs/TASK5-无修改系统逻辑与特典逻辑.md`。

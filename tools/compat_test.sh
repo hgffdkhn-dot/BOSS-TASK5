@@ -32,8 +32,12 @@ KIT=./build/initkit
 # -DBOSS_PROTO_VER=1 能生效的前提是 boss.h 里那个宏用 #ifndef 包住——
 # 包成无条件 #define 的话，这里的 -D 会被盖掉，编出来仍是 v2，测试假绿。
 V1CLIENT=./build/boss-v1client
+# src/*.c 里已经没有 policy.c / mntinfo.c 了（它们在 rust/ 里），
+# 所以这里必须显式带上 Rust 静态库，否则是一堆 undefined reference。
+RUSTLIB=rust/target/release/libboss_core.a
+[ -f "$RUSTLIB" ] || bash rust/build.sh >/dev/null 2>&1
 cc -O2 -std=c11 -w -DBOSS_DIR='"/tmp/boss-test"' -DBOSS_PROTO_VER=1 \
-   -o "$V1CLIENT" src/*.c -ldl 2>/dev/null \
+   -o "$V1CLIENT" src/*.c "$RUSTLIB" -ldl 2>/dev/null \
    || { echo "老客户端构建失败"; exit 1; }
 
 stop_daemon() { pkill -x boss >/dev/null 2>&1; sleep 0.2; }

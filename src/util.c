@@ -251,3 +251,14 @@ int boss_daemonize(void)
     }
     return 0;
 }
+
+/* BOSS_DIR 的运行时视图。
+ *
+ * Rust 侧（rust-core）没有预处理宏，需要拿到同一个值。与其让 cargo 也编一份
+ * -DBOSS_DIR（那样 `make test` 会链到按 /data/adb/boss 编译的库，症状是
+ * 测试里 hide 一条都认不出来，且只在跑起来之后才发现），不如让两边都问
+ * 这一处——单一事实源仍然是 boss.h 里的 -DBOSS_DIR。 */
+const char *boss_dir_str(void)
+{
+    return BOSS_DIR;
+}

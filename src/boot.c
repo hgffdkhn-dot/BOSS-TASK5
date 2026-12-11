@@ -50,14 +50,22 @@ static int run_tool(char *const argv[], int timeout_sec)
         _exit(127);
     }
 
-    int status = 0;
+    /* status 初值给 -1：waitpid 异常返回时 WIFEXITED(-1) 为假，
+     * 走 return 1 而不是把"没等到"误判成"成功退出 0"。 */
+    int status = -1;
     if (timeout_sec > 0) {
         /* post-fs-data 是阻塞阶段：整体约 40s 上限，单步超时必须留余量 */
-        long ticks = (long)timeout_sec * 10;
-        for (long i = 0; i < ticks; i++) {
-            if (waitpid(p, &status, WNOHANG) == p) goto done;
-            struct timespec ts = { 0, 100 * 1000 * 1000 };
+        struct timespec t0, tn;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        for (;;) {
+            pid_t w = waitpid(p, &status, WNOHANG);
+            if (w == p) goto done;
+            if (w < 0) goto done;
+            struct timespec ts = { 0, 2 * 1000 * 1000 };
             nanosleep(&ts, NULL);
+            clock_gettime(CLOCK_MONOTONIC, &tn);
+            long el = (tn.tv_sec - t0.tv_sec) + (tn.tv_nsec - t0.tv_nsec) / 1000000000L;
+            if (el > timeout_sec) break;
         }
         kill(p, SIGTERM);
         usleep(300 * 1000);
@@ -183,18 +191,28 @@ static int stage_post_fs_data(void)
     apply_module_props();
     apply_module_rules();
 
-    /* 5) 挂载 */
+    /* 5) 文件标签（任务4）：init 在 selinux_setup 阶段已按 plat_file_contexts
+     *    跑过 restorecon，/data/adb/boss 现在是 adb_data_file。BOSS 的
+     *    "所有域都能读、都能执行"靠的是 boss_file 这个 type，必须重打。
+     *    幂等（已是目标值只读不写），所以每次开机跑也不贵。
+     *    必须在模块挂载之前：bind mount 不改标签，源文件带什么就进 /system 什么。 */
+    char *lb[] = { (char *)BOSS_BIN_PATH, (char *)"selinux", (char *)"label",
+                   (char *)"--quiet", NULL };
+    if (step("selinux-label", lb, 10) != 0)
+        fprintf(stderr, "boot: 打标签未完全成功，继续\n");
+
+    /* 6) 挂载 */
     char *mount[] = { (char *)BOSS_BIN_PATH, (char *)"module", (char *)"mount", NULL };
     if (step("module-mount", mount, 20) != 0)
         fprintf(stderr, "boot: 模块挂载失败，继续跑脚本\n");
 
-    /* 6) 记录挂载快照（任务5）：留一份"这次开机到底挂了什么"。
+    /* 7) 记录挂载快照（任务5）：留一份"这次开机到底挂了什么"。
      *    排查某模块没生效时，最早这份快照才有意义——进程一多就再也看不全。 */
     char *rec[] = { (char *)BOSS_BIN_PATH, (char *)"hide", (char *)"mounts",
                     (char *)"--write", NULL };
     step("hide-record", rec, 10);
 
-    /* 7) 脚本 */
+    /* 8) 脚本 */
     char *sc[] = { (char *)BOSS_BIN_PATH, (char *)"script", (char *)"post-fs-data", NULL };
     int rc = step("script", sc, 20);
     boss_log_line("boot: post-fs-data end rc=%d", rc);
@@ -237,7 +255,7 @@ static void usage(void)
 {
     fprintf(stderr,
         "用法: boss boot <stage>\n"
-        "  post-fs-data   落盘 → 拉起守护 → systemless → 模块属性 → 规则 → 挂载\n"
+        "  post-fs-data   落盘 → 拉起守护 → systemless → 模块属性 → 规则 → 标签 → 挂载\n"
         "                 → 挂载快照 → 脚本（阻塞阶段）\n"
         "  service        late_start：隐藏守护（名单非空时）+ 脚本（非阻塞）\n"
         "  completed      开机完成后的脚本（非阻塞）\n");

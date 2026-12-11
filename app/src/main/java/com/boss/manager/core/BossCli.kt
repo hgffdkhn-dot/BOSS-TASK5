@@ -14,6 +14,15 @@ package com.boss.manager.core
  *
  * 命令的真实输出格式在 tools/contract_test.sh 里有断言：
  * 改了上游的 printf，那个脚本会红——它是 App 解析器的护栏。
+ *
+ * ⚠️ 现状（别误以为都已接线）：
+ *   下面这些方法**没有 UI 入口**，只有 CLI 与测试在用。留着是因为它们是
+ *   契约层（contract_test.sh 会验输出格式），删掉等于把"能做什么"这件事
+ *   从代码里抹掉；但看到它们时不要假设界面已经提供了：
+ *     uiManager / hideScan / hideUmount / moduleInfo / moduleMount /
+ *     bootStage / selinuxStatus / appletInstall / resetprop /
+ *     systemlessPlan / systemlessApply
+ *   要接 UI 时直接用，无需再包一层。
  */
 object BossCli {
 
@@ -74,6 +83,8 @@ object BossCli {
 
     // ---- 开机编排与工具（任务3/4）----
     fun bootStage(stage: String) = mutate("boot $stage", timeoutMs = 60_000)
+    /** init 布局/接管探测。首页的"init 接管"读它的 HIJACK_ACTIVE / HIJACK_NEEDED。 */
+    fun initProbe() = query("init probe")
     fun selinuxStatus() = query("selinux status")
     fun appletInstall() = mutate("applet install", timeoutMs = 30_000)
     fun resetprop(name: String) = query("resetprop $name")

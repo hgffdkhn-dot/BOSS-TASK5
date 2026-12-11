@@ -425,3 +425,33 @@ allow boss logd_socket sock_file open
 allow boss logd_socket sock_file getattr
 allow boss pstorefs dir search
 allow boss pstorefs file read
+
+# ── 13. relabel：/data/adb/boss 的初始标签 → boss_file ─────── [必需]
+#
+# init 在 selinux_setup 阶段跑 restorecon，按 plat_file_contexts 把
+# /data/adb/boss 打成 adb_data_file。BOSS 要的是 boss_file（unrestricted
+# file context：所有域都能读、都能执行），必须重打；而重打需要两组许可：
+#   relabelfrom —— 对**旧** type 的许可
+#   relabelto   —— 对**新** type 的许可
+# 缺任何一条，setxattr 就是 EPERM。boss 域现在是 permissive，所以这个
+# 缺陷只在"去掉 permissive 之后"才暴露 —— 属于必须提前还的债。
+#
+# 旧 type 逐机型不同（adb_data_file / shell_data_file / 直接 data_file），
+# 用 data_file_type 这个 attribute 一次覆盖：所有 data 文件类型都属于它。
+#
+# 不用大括号写法：内置 libsepol 后端只认 "allow s t:class perm" 逐条展开，
+# 大括号会被当成未知 token 静默跳过 —— 比直接报错更糟。
+allow boss data_file_type dir relabelfrom
+allow boss data_file_type file relabelfrom
+allow boss data_file_type lnk_file relabelfrom
+allow boss data_file_type sock_file relabelfrom
+# 已经是 boss_file 的节点由幂等逻辑跳过；但读 xattr 失败时会走到写入，
+# 那条路径的"旧 type"就是 boss_file 自己。
+allow boss boss_file dir relabelfrom
+allow boss boss_file file relabelfrom
+allow boss boss_file lnk_file relabelfrom
+allow boss boss_file sock_file relabelfrom
+allow boss boss_file dir relabelto
+allow boss boss_file file relabelto
+allow boss boss_file lnk_file relabelto
+allow boss boss_file sock_file relabelto

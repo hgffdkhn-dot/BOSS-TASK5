@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "boss.h"
+#include "applet.h"
 
 /* ------------------------------------------------------------------
  * bossinit：init 阶段的助手（v0.1 骨架 + v0.2 的落点）
@@ -28,6 +29,9 @@
  * v0.2：stage2 + hijack-prep 完成 SwitchRoot 劫持（见 docs 中的方案说明），
  *       做到 /system 零落盘修改。
  * ------------------------------------------------------------------ */
+
+/* 定义在文件下方（早期阶段唯一可用的日志出口）；这里先用一下。 */
+static void kmsg_log(const char *fmt, ...);
 
 static int copy_self_to(const char *dst)
 {
@@ -91,6 +95,37 @@ static int hexpatch_init(void)
     return rc;
 }
 
+/* 把 applet 表摊成 symlink（/data/adb/boss/bin/<name> -> boss）。
+ *
+ * 为什么放进 boss_install 而不是只留给 `boss applet install`：
+ *   README 与 payload 的 rc 都按 `/data/adb/boss/bin/su` 这种路径调用，
+ *   而 boss_install 是"把 BOSS 落到持久分区"的唯一定义。之前它只拷二进制、
+ *   不建 symlink，等于文档描述的结构要用户再手动跑一条命令才成立——
+ *   漏跑的症状是 `su` 找不到、脚本里 `boss xxx` 却能跑，很难往这里想。
+ *
+ * 幂等：已经指向同一个目标的就不动（避免每次开机都 unlink+symlink，
+ * 那会在极短窗口里让 `which su` 查不到，开机脚本恰好撞上就失败）。 */
+static void install_applets(void)
+{
+    for (int i = 0; ; i++) {
+        const struct boss_applet *a = boss_applet_find_by_index(i);
+        if (!a) break;
+
+        char link[256];
+        snprintf(link, sizeof(link), "%s/%s", BOSS_BIN_DIR, a->name);
+
+        char cur[256];
+        ssize_t n = readlink(link, cur, sizeof(cur) - 1);
+        if (n > 0) {
+            cur[n] = '\0';
+            if (!strcmp(cur, BOSS_BIN_PATH)) continue;
+        }
+        unlink(link);
+        if (symlink(BOSS_BIN_PATH, link) != 0 && errno != EEXIST)
+            kmsg_log("boss: applet symlink %s 失败: %s\n", link, strerror(errno));
+    }
+}
+
 /* 把 BOSS 落到持久分区：ramdisk 会消失，/data 不会。
  * 幂等，boot 流程与 init 流程都会调它。 */
 int boss_install(void)
@@ -99,6 +134,7 @@ int boss_install(void)
     chmod(BOSS_DIR, 0700);
     policy_ensure_file(BOSS_POLICY_PATH);
     if (access(BOSS_BIN_PATH, X_OK) != 0 && copy_self_to(BOSS_BIN_PATH) < 0) return -1;
+    if (boss_mkdirs(BOSS_BIN_DIR, 0755) == 0) install_applets();
     return 0;
 }
 
@@ -433,7 +469,7 @@ static enum boss_layout detect_layout(void)
  * 切根后要落到 /system/bin/init，对应的旧根路径首选 /system/system/bin/init
  * （SAR 布局：system 分区里再套一层 system/，切根后正好映射过去）；
  * 另一种布局退到 /system/bin/init。两个都试，挂载后用 boss_mount_scan()
- * 验收——注意**不在这里自己解析挂载表**：解析只有 src/mntinfo.c 一份实现，
+ * 验收——注意**不在这里自己解析挂载表**：解析只有 rust/src/mnt.rs 一份实现（C 侧 src/mntinfo.c 已并入那里），
  * 再写一份判定标准迟早会漂移（task5.yml 的 mntinfo-guard 就是守这条的）。 */
 static const char *const hijack_targets[] = {
     "/system/system/bin/init",
@@ -484,6 +520,34 @@ static int mount_at_is(const char *tgt)
     return found;
 }
 
+/* 接管状态：0=没有 1=bind mount 生效 2=hexpatch 生效
+ *
+ * 为什么不能像原来那样看 `/proc/1/exe` 的 readlink 里有没有 "boss"：
+ *   cmd_stage2 做完早期注入与落盘后，会 `execv(real_init)` 把执行权还给
+ *   原厂 init（这是**必须**的——我们要的是"被调起一次"，不是"顶替 init"）。
+ *   所以稳定态下 pid 1 永远是原厂 init，readlink 恒为 /system/bin/init，
+ *   无论劫持成功还是失败都一样。用它当判据，结果是**恒报未生效**。
+ *
+ * 真正的证据是"我们留下的东西还在不在"：
+ *   · bind 方式：/system/bin/init 上会多出一条挂载（原厂不会往这儿挂东西）；
+ *   · hexpatch 方式：/init 里的第二阶段路径被改成了 /data/bossinit。
+ *
+ * 切根时 SwitchRoot 会把 /system/system/bin/init 那条挂载移动到
+ * /system/bin/init，所以两个候选都查——谁在就是谁。
+ */
+static int hijack_state(void)
+{
+    if (mount_at_is("/system/bin/init"))          return 1;
+    if (mount_at_is("/system/system/bin/init"))   return 1;
+
+    /* hexpatch 只在①不成立时才判：bind 成功时 /init 本身就是 boss，
+     * 而 boss 二进制常量里正带着 "/data/bossinit"，直接查会误判成 hexpatch。 */
+    if (access(BOSS_HEXPATCH_PATH, F_OK) == 0 &&
+        file_contains("/init", BOSS_HEXPATCH_PATH)) return 2;
+
+    return 0;
+}
+
 /* boss init probe：把判定结果打出来。
  * 真机第一件事应该是跑它——先确认自己在哪种布局上，再谈改代码。 */
 static int cmd_probe(void)
@@ -495,6 +559,17 @@ static int cmd_probe(void)
     printf("SYSTEM_BIN_INIT:%d\n", access("/system/bin/init", X_OK) == 0);
     printf("INIT_REFS_SECOND_STAGE:%d\n", file_contains("/init", "/system/bin/init"));
     printf("HIJACK_NEEDED:%d\n", l == LAYOUT_TWO_STAGE);
+    /* App 首页那行"init 接管"读的就是它；0/1/2 的语义见 hijack_state() */
+    printf("HIJACK_ACTIVE:%d\n", hijack_state());
+    /* pid 1 现在跑的是哪个文件。排障时的旁证：
+     *   /init.real 或 /system/bin/init.real → BOSS 被调起过（它才会去 exec 备份）。
+     *   /system/bin/init                    → 没被调起。
+     * 注意**不能**用"是不是 boss"来判——正常情况下它本来就不是。 */
+    {
+        char exe[256] = { 0 };
+        ssize_t r = readlink("/proc/1/exe", exe, sizeof(exe) - 1);
+        printf("PID1_EXE:%s\n", r > 0 ? exe : "(unreadable)");
+    }
     printf("RAMDISK_RC_EFFECTIVE:%d\n", l == LAYOUT_LEGACY_ROOT);
     printf("REAL_INIT:%s\n", real_init_path() ? real_init_path() : "(none)");
     return 0;
@@ -581,7 +656,7 @@ static int cmd_hijack_prep(int argc, char **argv)
      *   1) 不再碰 /sdcard，也不再铺 /storage/self/primary（同样是 init 的地盘）。
      *   2) 挂载点必须是**已经存在的普通文件**。/system 在第一阶段早期还没挂载，
      *      那时挂必然 ENOENT —— 这不算失败，是"时机未到"，留给后续 trigger 重试。
-     *   3) 挂载后**验收**：用 boss_mount_scan()（src/mntinfo.c 那一份解析）
+     *   3) 挂载后**验收**：用 boss_mount_scan()（rust/src/mnt.rs 那一份解析）
      *      确认目标路径上真多了一条挂载。
      *      mount() 返回 0 只说明"挂上了"，不说明"挂对了地方"。
      */

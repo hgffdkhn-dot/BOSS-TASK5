@@ -21,12 +21,15 @@ UID_NOW=$(id -u)
 # root 跑时目标 uid 是 0；非 root 时降级为自身
 if [ "$UID_NOW" -eq 0 ]; then EXPECT_UID=0; else EXPECT_UID=$UID_NOW; fi
 TEST_DIR=/tmp/boss-test
+# 收尾卸掉测试目录下的挂载（module mount 会留 overlay），否则下一个脚本 rm 不动。
+. "$(dirname "$0")/_cleanup.sh"
+trap 'boss_cleanup_mounts "$TEST_DIR"' EXIT
 
 echo "== 构建（运行时目录 $TEST_DIR）=="
 make test >/dev/null 2>&1 || { echo "构建失败"; exit 1; }
 BIN=./build/boss
 
-stop_daemon() { pkill -x boss >/dev/null 2>&1; sleep 0.2; }
+stop_daemon() { boss_stop_daemons; }
 stop_daemon
 rm -rf "$TEST_DIR" 2>/dev/null
 # 清不掉就明说：残留的目录通常属于另一个用户（root 跑完再以普通用户跑），

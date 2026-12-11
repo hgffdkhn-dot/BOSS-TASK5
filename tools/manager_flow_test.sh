@@ -31,7 +31,17 @@ fi
 BOSS_SRC="${BOSS_SRC:-$ROOT/src}"
 BUILD="${BOSS_BUILD_DIR:-$ROOT/build}"   # 可覆盖，方便在受限环境里定位问题
 TESTDIR="${BOSS_TEST_DIR:-/tmp/boss-task6-test}"
+. "$HERE/_cleanup.sh"
+# 抽象 socket 名固定为 @bossd，全机只能有一个 daemon。上一个脚本留下的会让我们连到别人的 BOSS_DIR。
+boss_stop_daemons
 PROBE="$BUILD/ipc_probe"
+
+# 挂载表解析与策略引擎已经搬到 rust/（见 Makefile 的说明），直接编 src/*.c
+# 时必须把静态库一起链上，否则是一串 undefined reference:
+# policy_load / policy_decide / boss_mount_scan / boss_ro_parts ...
+# 这里按"先建库再编夹具"的顺序，与 Makefile 的 $(RUST_LIB) 依赖一致。
+RUSTLIB="$ROOT/rust/target/release/libboss_core.a"
+[ -f "$RUSTLIB" ] || bash "$ROOT/rust/build.sh" >/dev/null 2>&1
 
 fails=0
 check() { if [ "$1" = "0" ]; then echo "  PASS  $2"; else echo "  FAIL  $2"; fails=$((fails + 1)); fi; }
@@ -130,17 +140,17 @@ echo "[ok] 探针自举通过（uid $MGR_UID/$ASK_UID/$DENY_UID/$FAKE_UID 都能
 
 cc -O1 -std=c11 -w -DBOSS_DIR="\"$TESTDIR\"" -DBOSS_MANAGER_PKG='"com.boss.manager"' \
    -o "$BUILD/boss-task6-fixture" \
-   "$BOSS_SRC"/main.c "$BOSS_SRC"/util.c "$BOSS_SRC"/policy.c "$BOSS_SRC"/pty.c \
+   "$BOSS_SRC"/main.c "$BOSS_SRC"/util.c "$BOSS_SRC"/policy_cli.c "$BOSS_SRC"/pty.c \
    "$BOSS_SRC"/daemon.c "$BOSS_SRC"/client.c "$BOSS_SRC"/bossinit.c \
    "$BOSS_SRC"/applet.c "$BOSS_SRC"/resetprop.c "$BOSS_SRC"/scripts.c \
    "$BOSS_SRC"/module.c "$BOSS_SRC"/sepolicy.c "$BOSS_SRC"/sh.c \
    "$BOSS_SRC"/boot.c "$BOSS_SRC"/selinux.c "$BOSS_SRC"/sepol_backend.c \
-   "$BOSS_SRC"/mntinfo.c "$BOSS_SRC"/systemless.c "$BOSS_SRC"/hide.c \
-   "$BOSS_SRC"/manager.c "$BOSS_SRC"/prompt.c \
+   "$BOSS_SRC"/systemless.c "$BOSS_SRC"/hide.c \
+   "$BOSS_SRC"/manager.c "$BOSS_SRC"/prompt.c "$RUSTLIB" \
    -ldl 2>/dev/null || {
     echo "FAIL daemon 夹具编译失败（错误打出来，别静默跳过）"
     cc -O1 -std=c11 -DBOSS_DIR="\"$TESTDIR\"" -DBOSS_MANAGER_PKG='"com.boss.manager"' \
-       -o "$BUILD/boss-task6-fixture" "$BOSS_SRC"/*.c -ldl 2>&1 | tail -20
+       -o "$BUILD/boss-task6-fixture" "$BOSS_SRC"/*.c "$RUSTLIB" -ldl 2>&1 | tail -20
     exit 1; }
 
 rm -rf "$TESTDIR"
@@ -153,7 +163,7 @@ printf 'default = deny\nlog = 1\nuid 65533 prompt\n' > "$TESTDIR/policy.conf"
 
 "$BUILD/boss-task6-fixture" daemon --foreground >/dev/null 2>&1 &
 DPID=$!
-cleanup() { kill "$DPID" 2>/dev/null; wait "$DPID" 2>/dev/null; }
+cleanup() { kill "$DPID" 2>/dev/null; wait "$DPID" 2>/dev/null; boss_stop_daemons; }
 trap cleanup EXIT
 for _ in $(seq 1 50); do "$BUILD/boss-task6-fixture" ping >/dev/null 2>&1 && break; sleep 0.1; done
 

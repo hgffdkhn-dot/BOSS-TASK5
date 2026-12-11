@@ -25,8 +25,12 @@
 所以接手一台没验过的机器时，**第一件事不是写代码**：
 
 ```bash
-ls -l /proc/1/exe        # 指向 boss = 劫持成功；指向原厂 init = 没成
+boss init probe          # HIJACK_ACTIVE: 1=bind 生效 / 2=hexpatch 生效 / 0=没接管
 ```
+
+> ⚠️ 勘误：这里早期写的是 `ls -l /proc/1/exe` 看是不是 boss。**那个判据不成立**：
+> `cmd_stage2` 做完早期注入会把执行权交还给备份的原厂 init（`/init.real`），
+> 稳定态下 pid 1 本来就不是 boss，所以它永远显示"没成"。
 
 这一条没过，App 里**每一个功能都会表现为"没生效"**，而排查方向会跑偏到
 "我的解析写错了"。不是——是没人拉它起来。
@@ -214,7 +218,8 @@ Material 3 Expressive 目前只有 alpha（1.4.0 是最后一个稳定版，Expr
 在 2SI 设备上**一次都不会执行**。用户看到的症状是"什么都没生效"。
 
 如果首页不把这一条顶出来并且标红，所有人都会去查错误的地方。
-所以 `/proc/1/exe` 不指向 boss 时，首页第一张卡就是错误色的告警。
+所以首页读 `boss init probe` 的 `HIJACK_ACTIVE`：为 0 且设备是 2SI 布局时，
+第一张卡就是错误色的告警（`hijackNeeded && !hijacked`；老布局不需要接管，不报）。
 
 ### 3.5 三条别做错的事（5 号的原话，我在 UI 里落实了）
 
@@ -341,7 +346,7 @@ Material 3 Expressive 目前只有 alpha（1.4.0 是最后一个稳定版，Expr
 
 ```
 前置（先做，其余全部依赖它）
-[ ] 冷启动后 ls -l /proc/1/exe 指向 boss（劫持成功）；指向原厂 init = 没成
+[ ] 冷启动后 boss init probe 的 HIJACK_ACTIVE 为 1 或 2（0 = 没接管）
 [ ] 加 boss_selinux=0 后仍能正常开机（自救路径可用）
 [ ] 刷回原厂镜像仍能开机（这条没了，迭代就停了）
 
@@ -418,7 +423,7 @@ BOSS_SRC=<打过补丁的 src> bash tools/manager_flow_test.sh
 BOSS_BIN=<主仓>/build/boss bash tools/contract_test.sh
 
 # 4) 真机第一件事（约束①）
-ls -l /proc/1/exe
+/data/adb/boss/boss init probe
 
 # 5) 客户端
 ./gradlew :app:assembleDebug
@@ -446,7 +451,7 @@ src/manager.c           （补丁）manager 身份识别
 src/prompt.c            （补丁）授权弹窗
 src/boss.h              （补丁）PROTO_VER 1→2、BOSS_F_UI、manager/prompt 声明
 src/daemon.c            （补丁）UI 通道、manager 自动放行、prompt 真等用户
-src/policy.c            （补丁）boss policy manager
+src/policy_cli.c        （补丁）boss policy manager（引擎在 rust/src/policy.rs）
 tools/ipc_layout_test.c     协议布局编译期断言
 tools/ipc_host_test.c       IPC 端到端
 tools/ipc_probe.c           测试用探针

@@ -19,8 +19,13 @@ dry run 没有副作用、变砖保护还在"，**验不到"切根后真的落�
 **所以你的第一件事不是写代码，是确认它有没有成：**
 
 ```bash
-ls -l /proc/1/exe        # 指向 boss = 劫持成功；指向原厂 init = 没成
+boss init probe          # 看 LAYOUT、HIJACK_ACTIVE、PID1_EXE 三行
+# HIJACK_ACTIVE:1 → bind 生效；:2 → hexpatch 生效；:0 → 没接管
 ```
+
+> ⚠️ 别用 `ls -l /proc/1/exe` 看"是不是 boss"：`cmd_stage2` 做完早期注入会把
+> 执行权交还给备份的原厂 init（`/init.real`），稳定态下 pid 1 本来就不是 boss。
+> 那个判据恒为"没成"，会把排查带偏。`PID1_EXE:/init.real` 才是"被调起过"的旁证。
 
 这比翻日志快得多——那个阶段日志可能一个字节都没有。
 **上机务必带 `boss_selinux=0` 自救路径**（cmdline 加这一项就能退回原厂流程，不用重刷包）。
@@ -141,7 +146,7 @@ UI 上别把它显示成失败。
 git log --oneline -1 && git tag
 
 # 1) 真机第一件事（约束①）
-ls -l /proc/1/exe
+boss init probe
 
 # 2) 本地两种身份各跑一遍（约束②）
 make test && make initkit
@@ -164,7 +169,7 @@ boss ping                       # 探活（已可用）
 抄 `docs/TASK5-无修改系统逻辑与特典逻辑.md` 第 7 节，这里只留最要命的三条：
 
 ```
-[ ] ls -l /proc/1/exe 指向 boss（其余全部依赖它）
+[ ] boss init probe 的 HIJACK_ACTIVE 为 1 或 2（其余全部依赖它）
 [ ] 加 boss_selinux=0 后仍能正常开机（自救路径可用）
 [ ] 刷回原厂镜像仍能开机（这条没了，迭代就停了）
 ```

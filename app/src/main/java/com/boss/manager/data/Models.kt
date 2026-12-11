@@ -5,7 +5,17 @@ import com.boss.manager.core.RamdiskProbe
 /** BOSS 的整体装态。首页那一张卡就是它。 */
 data class BossStatus(
     val installed: Boolean,          // bossd 探活成功
-    val hijacked: Boolean,           // /proc/1/exe 指向 BOSS（劫持成没成）
+    /**
+     * init 接管是否在生效。判据是 C 侧 `boss init probe` 的 HIJACK_ACTIVE：
+     * 1 = /system/bin/init 上有一条 bind mount，2 = /init 被 hexpatch 到 /data/bossinit。
+     *
+     * ⚠️ 不要用 `/proc/1/exe` 的 readlink 判断。cmd_stage2 拿到执行权、做完早期注入
+     *    之后会把执行权交还原厂 init（这是设计要求），所以稳定态下 pid 1 永远不是
+     *    BOSS——无论接管成功还是失败。用 exe 路径判，结果恒为 false。
+     */
+    val hijacked: Boolean,
+    /** 这台设备**需不需要**接管。老布局（ramdisk 就是 /）上 rc 全程有效，不需要。 */
+    val hijackNeeded: Boolean = true,
     val version: String,
     val protoVersion: Int,
     val selinux: String,             // enforcing / permissive / disabled

@@ -70,10 +70,16 @@ Magisk 的对应关系很直接：任务2 ≈ `magiskd + su`，任务3 ≈ `rese
 ### 2.3 ramdisk 体积是硬约束
 `init_boot` / `boot` 分区大小固定，注入后的镜像撑爆分区会直接变砖。
 **所以：ramdisk 里只放 `boss` 一个二进制**（这是任务2 的单二进制多入口设计的原因）。
-busybox 这类大件（几百 KB ~ 1MB+）**绝对不要塞进 payload**，应该：
+busybox 这类大件（几百 KB ~ 1MB+）**绝对不要塞进 payload**，应该放在 `/data`。
+三条候选路径（⚠️ 截至目前**一条都没实现**，见 §2.3 末的现状说明）：
 - 由 BOSS App 首次启动时释放到 `/data/adb/boss/bin/`；或
 - 从网络下载；或
 - 编译成独立文件随 Release 分发，由 App 侧 push。
+
+**现状**：仓库不含 busybox，App 也没有释放逻辑。`boss sh` 按
+`/data/adb/boss/bin/busybox` → `/data/adb/magisk/busybox` → `$BOSS_BUSYBOX`
+的顺序找，找不到就明确报错并退回系统 shell。要补这条链路，改 App 的
+`LocalInstallRepository`（释放）比改 C 侧更合适。
 
 ---
 
@@ -192,7 +198,9 @@ resetprop 的做法是**直接 mmap 并改 prop_area 内存**，绕开 property_
 ├── boss                      二进制本体（单文件多入口）
 ├── policy.conf               su 授权策略（任务2 已定）
 ├── boss.log                  审计日志
-├── bin/                      busybox 与 applet symlink（App 释放）
+├── bin/                      applet symlink（boss_install 自动建）
+│                             busybox 需自行放置：仓库与 App 都不附带它
+│                             （早期计划写的是"App 释放"，实际没有实现）
 ├── modules/<id>/             模块
 │   ├── module.prop           id / name / version / author / description
 │   ├── system/               要覆盖进 /system 的内容

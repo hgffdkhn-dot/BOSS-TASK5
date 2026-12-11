@@ -1,8 +1,13 @@
 # BOSS · 真机首测 Runbook（第一次上机怎么走）
 
-> 适用：**还没刷过修补镜像**，或刷了但 `/proc/1/exe` 不指向 BOSS。
-> 目标只有一个：让 `ls -l /proc/1/exe` 指向 boss。
+> 适用：**还没刷过修补镜像**，或刷了但 init 没被接管。
+> 目标只有一个：让 pid 1 的 exe 变成 **`/init.real`**（BOSS 把执行权交还给备份的
+> 原厂 init），或者 `boss init probe` 的 `HIJACK_ACTIVE` 非 0。
 > 其余（bossd、协议、模块、挂载）都是它的下游，会一起亮。
+>
+> ⚠️ 不要指望 `/proc/1/exe` 指向 boss。接管成功后 BOSS 会主动 exec 回原厂 init
+> （不交还就等于顶替 init，风险更大），所以 pid 1 **永远不是** boss。
+> 判据是"它指向哪个 init"，见第 5 节。
 
 ---
 
@@ -11,7 +16,7 @@
 | 现象 | 说明 |
 |---|---|
 | App 能打开，但"init 接管未生效"、协议 v0、bossd 未运行 | **大概率是还没刷镜像**。这个状态是**预期的**，不是 bug |
-| 刷过了，`/proc/1/exe` 仍不指向 boss | 劫持没生效，需要诊断 |
+| 刷过了，`/proc/1/exe` 仍是 `/system/bin/init` | 劫持没生效，需要诊断 |
 
 **App 能打开 ≠ BOSS 已安装。** App 是普通 APK，装了就能开；
 它只是连不上 daemon（没人拉起 daemon），于是所有项都是空的。
@@ -112,19 +117,25 @@ fastboot reboot
 
 ```bash
 adb shell ls -l /proc/1/exe
+adb shell mount | grep '/system/bin/init'     # 可选：bind 生效时这里有一条挂载
 ```
 
-- **指向 boss** → 接管成功。装 App，后面都会亮
-- **指向原厂 init** → 没生效，**不要反复重试**，先诊断：
+- **指向 `/init.real`（或 `/system/bin/init.real`）** → 接管成功：BOSS 被调起过，
+  把执行权交还给了备份的原厂 init。装 App，后面都会亮。
+- **仍是 `/system/bin/init`** → 没生效，**不要反复重试**，先诊断：
 
 ```bash
 bash tools/device_diag.sh
-# 或手机 Root 终端里：
-/boss init hijack-prep --dry      # 只打印打算做什么，不动系统
+# 或手机 Root 终端里（接管成功时二进制已落到 /data）：
+/data/adb/boss/boss init probe     # LAYOUT / HIJACK_ACTIVE / PID1_EXE
+/boss init hijack-prep --dry       # 只打印打算做什么，不动系统
 dmesg | grep -i boss
 ```
 
 把输出贴回来定位断在哪一环。
+
+> 为什么不是"看是不是 boss"：见文首的说明。`/init.real` 才是"BOSS 来过"的痕迹；
+> 如果连 `/init.real` 都不存在，说明第一阶段就没跑过我们的 `hijack-prep`。
 
 ---
 
@@ -135,7 +146,7 @@ adb install boss-app-debug.apk
 ```
 
 ⚠️ 顺序不能颠倒：manager 抢注的前提是 daemon 已跑起来，而 daemon 靠
-init 接管拉起。`/proc/1/exe` 没指向 boss 时打开 App，表现是
+init 接管拉起。`/proc/1/exe` 还是 `/system/bin/init` 时打开 App，表现是
 "所有功能被拒绝"——真因是没人拉它起来。
 
 ---
@@ -161,7 +172,7 @@ fastboot reboot
 | payload | `veritpath payload-check build/payload` 通过 | 多半是 boss 架构不对（用了 x86_64） |
 | 修补 | 产出 img 且 `verify` 通过 | 看输出里的具体原因 |
 | 刷入 | `fastboot flash` 报 OK | 分区名不对（boot vs init_boot） |
-| 开机 | `ls -l /proc/1/exe` 指向 boss | **停在这里诊断**，别反复重试 |
+| 开机 | `/proc/1/exe` 指向 `/init.real` | **停在这里诊断**，别反复重试 |
 | 装 App | 首页 bossd"运行中"、协议非 v0 | 看诊断第 6 节 |
 
 ⚠️ **一条纪律**：开机不成功时**不要连着反复刷**。

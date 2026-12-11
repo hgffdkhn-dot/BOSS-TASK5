@@ -84,23 +84,25 @@ jobs:
           # 之前按 mountinfo 这个词 grep，结果别的源文件在注释里提一句
           # "靠挂载表验收"就把 CI 打红了——那不是第二份实现，是误报。
           # 真正的第二份实现必然出现 "/proc/self/mountinfo" 这个路径字面量。
-          n=$(grep -rlF "/proc/self/mountinfo" src/*.c | wc -l)
+          # 挂载表解析已经搬进 rust/src/mnt.rs（C 侧那份 src/mntinfo.c 删了），
+          # 所以这里同时扫 C 与 Rust——只扫 src/*.c 的话会数到 0 然后误报。
+          n=$(grep -rlF "/proc/self/mountinfo" src/*.c rust/src/*.rs | wc -l)
           echo "实际打开挂载表的源文件数：$n"
           if [ "$n" -ne 1 ]; then
             echo "ERROR: 挂载表解析出现了第二份实现，判定标准会漂移"
-            grep -rnF "/proc/self/mountinfo" src/*.c || true
+            grep -rnF "/proc/self/mountinfo" src/*.c rust/src/*.rs || true
             exit 1
           fi
 
           # 顺带确认扫描函数只定义一次（防止有人复制一份到别处改名）
-          m=$(grep -rl "int boss_mount_scan" src/*.c | wc -l)
+          m=$(grep -rl "fn boss_mount_scan" rust/src/*.rs | wc -l)
           echo "定义 boss_mount_scan 的源文件数：$m"
           if [ "$m" -ne 1 ]; then
             echo "ERROR: boss_mount_scan 被定义了多次"
-            grep -rn "int boss_mount_scan" src/*.c || true
+            grep -rn "fn boss_mount_scan" rust/src/*.rs || true
             exit 1
           fi
-          echo "OK: 解析唯一（src/mntinfo.c）"
+          echo "OK: 解析唯一（rust/src/mnt.rs）"
 
       - name: 正常构建
         run: |

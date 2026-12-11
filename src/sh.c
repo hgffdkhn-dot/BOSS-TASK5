@@ -8,8 +8,12 @@
  *   2. `boss applet`：把单二进制的多入口变成真正的命令（symlink）
  *      ——少落文件 = 少痕迹
  *
- * ramdisk 体积是硬约束：busybox（几百 KB ~ 1MB+）绝对不能塞进 payload，
- * 它由 App 释放到 /data/adb/boss/bin，或随 Release 分发。
+ * ramdisk 体积是硬约束：busybox（几百 KB ~ 1MB+）绝对不能塞进 payload。
+ * ⚠️ 这个仓库**不附带** busybox 二进制，App 侧也不会释放它
+ *    （早期文档写过"由 App 释放"，那是计划，不是现状）。
+ *    实际来源只有两种：用户自己放进 /data/adb/boss/bin/busybox，
+ *    或设备上已装了 Magisk（复用它的）。两者都没有时，
+ *    `boss sh` 会明确告知并退化成系统 shell，不会静默失败。
  */
 #define _GNU_SOURCE 1
 #include <errno.h>
@@ -29,8 +33,12 @@ static const char *busybox_candidates[] = {
     NULL
 };
 
+/* 查找顺序：BOSS_BUSYBOX（显式指定，排障/测试用）→ bin/busybox → Magisk 的。
+ * 环境变量优先是刻意的：真机上想试另一个版本时不用改 PATH 或覆盖文件。 */
 static const char *find_busybox(void)
 {
+    const char *env = getenv("BOSS_BUSYBOX");
+    if (env && *env && access(env, X_OK) == 0) return env;
     for (int i = 0; busybox_candidates[i]; i++) {
         if (access(busybox_candidates[i], X_OK) == 0) return busybox_candidates[i];
     }
@@ -52,7 +60,10 @@ int boss_sh_main(int argc, char **argv)
     setenv("ASH_STANDALONE", "1", 1);
 
     if (!bb) {
-        fprintf(stderr, "boss sh: 未找到 busybox（应放在 %s），退化为系统 shell\n",
+        fprintf(stderr,
+                "boss sh: 未找到 busybox，退化为系统 shell。\n"
+                "  放到 %s（或设 BOSS_BUSYBOX=/path/to/busybox），\n"
+                "  也可以让已有的 busybox 装好 applet：boss applet install-busybox\n",
                 BOSS_BIN_DIR "/busybox");
         execv(BOSS_DEFAULT_SHELL, argv);
         return 127;

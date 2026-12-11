@@ -99,7 +99,10 @@ fun HideScreen(vm: BossViewModel) {
                 "会被系统服务随时改回，写了也会漂。",
                 style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(8.dp))
-            TextButton(onClick = { vm.toast("模板已写入 props.conf，边界说明在文件头") }) {
+            /* 这里以前只弹一句"模板已写入"、根本没有任何调用——
+             * 用户以为文件写好了，实际什么都没发生。现在真的走
+             * `boss hide props --save-template`，成功与否由退出码决定。 */
+            TextButton(onClick = { vm.savePropsTemplate() }) {
                 Text("生成 props.conf 模板")
             }
         }

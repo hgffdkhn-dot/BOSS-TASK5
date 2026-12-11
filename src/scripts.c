@@ -106,23 +106,27 @@ static int run_one(const char *script, int timeout, const char *stage)
     }
 
     int status = 0;
-    /* 每 100ms 探一次，最多等 timeout*10 次 */
-    long ticks = (long)timeout * 10;
-    long waited = 0;
-    while (waited < ticks) {
+    /* 2ms 探一次：脚本本身多是几十毫秒的短命令，100ms 粒度等于给每条脚本
+     * 平白加 50ms。超时用单调时钟算，不再用"轮询次数"当时间。 */
+    struct timespec t0, tn;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int finished = 0;
+    for (;;) {
         pid_t r = waitpid(pid, &status, WNOHANG);
-        if (r == pid) break;
+        if (r == pid) { finished = 1; break; }
         if (r < 0) break;
-        struct timespec ts = { 0, 100 * 1000 * 1000 };
+        struct timespec ts = { 0, 2 * 1000 * 1000 };
         nanosleep(&ts, NULL);
-        waited++;
+        clock_gettime(CLOCK_MONOTONIC, &tn);
+        long el = (tn.tv_sec - t0.tv_sec) + (tn.tv_nsec - t0.tv_nsec) / 1000000000L;
+        if (el > timeout) break;
     }
-    if (waited < ticks) {
+    if (finished) {
         if (WIFEXITED(status)) return WEXITSTATUS(status);
         if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
         return -1;
     }
-    if (waited >= timeout) {
+    {
         kill(-pid, SIGTERM);
         usleep(500 * 1000);
         kill(-pid, SIGKILL);
@@ -130,9 +134,6 @@ static int run_one(const char *script, int timeout, const char *stage)
         boss_log_line("script: TIMEOUT %s (%ds)", script, timeout);
         return -2;
     }
-    if (WIFEXITED(status)) return WEXITSTATUS(status);
-    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
-    return -1;
 }
 
 static int run_stage(const struct stage *s, int timeout, int verbose)

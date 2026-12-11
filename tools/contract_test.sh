@@ -29,6 +29,14 @@ BOSS_SRC="${BOSS_SRC:-$ROOT/src}"
 BOSS_BIN="${BOSS_BIN:-}"
 BUILD="$ROOT/build"
 TESTDIR="${BOSS_TEST_DIR:-/tmp/boss-contract-test}"
+. "$HERE/_cleanup.sh"
+# 抽象 socket 名固定为 @bossd，全机只能有一个 daemon。上一个脚本留下的会让我们连到别人的 BOSS_DIR。
+boss_stop_daemons
+
+# 挂载表解析/策略引擎在 rust/ 里（src/policy.c、src/mntinfo.c 已删除）。
+# 直接编 src/*.c 必须链上这个静态库，否则夹具编不出来、脚本静默 SKIP。
+RUSTLIB="$ROOT/rust/target/release/libboss_core.a"
+[ -f "$RUSTLIB" ] || bash "$ROOT/rust/build.sh" >/dev/null 2>&1
 
 pass=0; fail=0
 check() { if [ "$1" = "0" ]; then echo "  PASS  $2"; pass=$((pass+1)); else echo "  FAIL  $2"; fail=$((fail+1)); fi; }
@@ -44,13 +52,13 @@ elif [ -f "$BOSS_SRC/daemon.c" ]; then
     mkdir -p "$BUILD"
     cc -O1 -std=c11 -w -DBOSS_DIR="\"$TESTDIR\"" \
        -o "$BUILD/boss-contract-fixture" \
-       "$BOSS_SRC"/main.c "$BOSS_SRC"/util.c "$BOSS_SRC"/policy.c "$BOSS_SRC"/pty.c \
+       "$BOSS_SRC"/main.c "$BOSS_SRC"/util.c "$BOSS_SRC"/policy_cli.c "$BOSS_SRC"/pty.c \
        "$BOSS_SRC"/daemon.c "$BOSS_SRC"/client.c "$BOSS_SRC"/bossinit.c \
        "$BOSS_SRC"/applet.c "$BOSS_SRC"/resetprop.c "$BOSS_SRC"/scripts.c \
        "$BOSS_SRC"/module.c "$BOSS_SRC"/sepolicy.c "$BOSS_SRC"/sh.c \
        "$BOSS_SRC"/boot.c "$BOSS_SRC"/selinux.c "$BOSS_SRC"/sepol_backend.c \
-       "$BOSS_SRC"/mntinfo.c "$BOSS_SRC"/systemless.c "$BOSS_SRC"/hide.c \
-       "$BOSS_SRC"/manager.c "$BOSS_SRC"/prompt.c -ldl 2>/dev/null \
+       "$BOSS_SRC"/systemless.c "$BOSS_SRC"/hide.c \
+       "$BOSS_SRC"/manager.c "$BOSS_SRC"/prompt.c "$RUSTLIB" -ldl 2>/dev/null \
         && BOSS_BIN="$BUILD/boss-contract-fixture" \
         || echo "SKIP 夹具编译失败（用 BOSS_BIN 直接指定产物）"
 fi

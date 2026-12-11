@@ -94,4 +94,6 @@ App → 「本机安装」tab：
               出问题 → 还原原厂分区
 ```
 
-重启后验证：`ls -l /proc/1/exe` 指向 boss = 成功。
+重启后验证：`boss init probe` 的 `HIJACK_ACTIVE` 为 1 或 2 = 接管生效。
+（别用 `ls -l /proc/1/exe` 看是不是 boss——那个判据恒为"没成"，原因见 README
+"已知最大限制"一节。）

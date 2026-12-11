@@ -22,6 +22,12 @@ app/build/
 local.properties
 *.iml
 
+# --- 签名凭据（绝不进仓库）---
+# 模板是 keystore.properties.example，照着填一份 keystore.properties。
+keystore.properties
+*.jks
+*.keystore
+
 # --- 已废弃的旧图标（最后一道兜底）---
 # ic_boss.xml 已从 Manifest 摘掉，但只要文件还在就会被 aapt 编译，
 # 资源链接照样失败。CI 会主动删它，这里忽略它是为了防止

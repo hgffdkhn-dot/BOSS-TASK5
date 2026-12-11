@@ -25,7 +25,7 @@
 所以接手一台没验过的机器时，**第一件事不是写代码**：
 
 ```bash
-ls -l /proc/1/exe        # 指向 boss = 劫持成功；指向原厂 init = 没成
+/data/adb/boss/boss init probe   # HIJACK_ACTIVE: 1=bind / 2=hexpatch / 0=没接管
 ```
 
 这比翻日志快得多——那个阶段日志可能一个字节都没有。
@@ -220,7 +220,9 @@ BOSS 主打隐蔽是产品定位，但"隐蔽"不等于"欺骗用户"。
 沙盒里 `mount` 需要特权，也没有 SwitchRoot 可观察，本地最多验到"命令拼对了"。
 
 **验它有没有成的最快方法**（任务4 与接力须知都强调过，这里再抄一遍因为它最省时间）：
-切根后 `ls -l /proc/1/exe` —— 是我们自己就说明劫持成功，是原厂 init 就没成。
+切根后跑 `/data/adb/boss/boss init probe`，看 `HIJACK_ACTIVE`。
+（⚠️ 别用 `ls -l /proc/1/exe` 看是不是 boss —— 接管成功后 BOSS 会把执行权交还给
+`/init.real`，pid 1 本来就不是 boss，那个判据恒为"没成"。）
 **这比翻日志快得多，那个阶段日志可能一个字节都没有。**
 
 `hijack-prep --dry` 是给这件事准备的：真机上先演练一遍看它打算挂到哪，
@@ -288,7 +290,7 @@ BOSS 主打隐蔽是产品定位，但"隐蔽"不等于"欺骗用户"。
 
 ```
 劫持（先做，其余全部依赖它）
-[ ] 冷启动后 ls -l /proc/1/exe 指向 boss（劫持成功）；指向原厂 init = 没成
+[ ] 冷启动后 boss init probe 的 HIJACK_ACTIVE 为 1 或 2（0 = 没接管）
 [ ] ls /init.real 存在，且它是原 init 的硬链接/挂载（inode 上有 init_exec 标签）
 [ ] boss init hijack-prep --dry 在真机上能跑（先看它打算挂哪）
 [ ] 加 boss_selinux=0 后仍能正常开机（自救路径可用）
@@ -366,13 +368,13 @@ make test
 
 # 前置缺口（真机 bring-up 第一件事）
 ./build/boss init hijack-prep --dry
-ls -l /proc/1/exe                                 # 真机判定劫持有没有成
+/data/adb/boss/boss init probe                    # 真机判定：HIJACK_ACTIVE
 ```
 
 新增/改动的文件：
 
 ```
-src/mntinfo.c              挂载表解析（verify 与 hide 共用，只有这一份）
+rust/src/mnt.rs            挂载表解析（verify 与 hide 共用，只有这一份；原 src/mntinfo.c 已并入）
 src/systemless.c           A 面：清单引擎 + 零写入自检
 src/hide.c                 B 面：隐藏名单 / 摘挂载 / 守护 / 属性伪装
 src/bossinit.c             补完 hijack-prep（mount + /init.real）+ 开机触发者

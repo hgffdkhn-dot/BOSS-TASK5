@@ -173,8 +173,6 @@ static int cmd_su(int argc, char **argv)
 
 static int cmd_init(int argc, char **argv)
 {
-    /* boss init post-fs-data 这种写法：把子命令拼回 argv[1] 位置 */
-    if (argc >= 1) return boss_init_main(argc, argv);
     return boss_init_main(argc, argv);
 }
 

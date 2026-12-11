@@ -184,9 +184,16 @@ init 执行 SwitchRoot:
 本地最多验到"命令拼对了"，验不到"切根后真的落到 `/system/bin/init`"。
 所以别指望写完就绿——带上 `boss_selinux=0` 的自救路径再上机（见 `docs/TASK4` 第 6.2 节）。
 
-**验它有没有成的最快方法**：切根后看 `/proc/1/cmdline` 或
-`ls -l /proc/1/exe`。是我们自己（boss）就说明劫持成功；是原厂 init 就没成。
-这比看日志快得多——日志在这个阶段可能一个字节都没有。
+**验它有没有成的最快方法**：`boss init probe`，看 `HIJACK_ACTIVE`
+（1 = `/system/bin/init` 上有 bind mount，2 = `/init` 被 hexpatch，0 = 没成）。
+
+> ⚠️ 别用 `ls -l /proc/1/exe` 看"是不是 boss"。`cmd_stage2` 处理完会把执行权
+> **交还**给备份的原厂 init（`/init.real`），这是设计要求；所以稳定态下 pid 1
+> 本来就不是 boss，用这条判会得到"永远没成"的假结论。
+> 可以看的是**它指向哪个 init**：`/init.real` 说明 BOSS 被调起过，
+> `/system/bin/init` 说明没被调起。
+
+这比翻日志快得多——日志在这个阶段可能一个字节都没有。
 
 ### 5.2 `boss init stage2`（被当成第二阶段 init 执行时）
 1. `boss_install()`：把自己复制到 `/data/adb/boss/boss`（持久分区，ramdisk 没了也在）
@@ -252,7 +259,10 @@ boot 脚本执行器 / sepolicy 工具 / busybox 工具集 / applet 分发）。
    根本不会被触发——表现为"功能写完了但一次都没跑"，不是 bug。
    顺序上应先做能用 `su -c` 手动验证的组件（resetprop / applet / 工具集 / sepolicy 工具）。
 3. **ramdisk 体积是硬约束**。payload 里只放 `boss` 一个二进制；
-   busybox 这类大件走 `/data`，由 App 释放或随 Release 分发。塞进 ramdisk 可能撑爆分区。
+   busybox 这类大件走 `/data`，**由用户自行放置**（或复用 Magisk 的
+   /data/adb/magisk/busybox）。塞进 ramdisk 可能撑爆分区。
+   ⚠️ 原文写的"由 App 释放"是当时的计划，**从未实现**：仓库里没有 busybox
+   二进制，App 也没有释放逻辑。`boss sh` 找不到时会明确提示并退回系统 shell。
 
 ## 9. CI 与出包
 

@@ -413,9 +413,35 @@ static void free_rules(char **rules, int n)
  * 理由和接力须知 4.4 一样：Android 静态二进制里 dlopen 不可用，
  * libselinux 的 setfilecon 拿不到；而 setxattr 是系统调用，随时可用。
  */
-static int set_label(const char *path, const char *ctx)
+
+/* 读回当前标签。返回 1 = 读到了，0 = 没有 xattr / 读不了。 */
+static int get_label(const char *path, char *buf, size_t n, int follow)
 {
-    if (setxattr(path, "security.selinux", ctx, strlen(ctx) + 1, 0) != 0) {
+    ssize_t r = follow ? getxattr(path, "security.selinux", buf, n)
+                       : lgetxattr(path, "security.selinux", buf, n);
+    if (r <= 0) return 0;
+    if ((size_t)r >= n) r = (ssize_t)n - 1;
+    buf[r] = '\0';                 /* 值本身带 NUL，这里再兜一次 */
+    return 1;
+}
+
+/* 幂等打标签。返回 0 = 本次写入 / 1 = 已是目标值（跳过） / -1 = 失败。
+ *
+ * 为什么要先读：这个函数现在挂在 post-fs-data 上，每次开机都跑一遍。
+ * /data/adb/boss 下几千个节点全量 setxattr 是几百毫秒的写，而且每条都
+ * 产生一次 audit 记录。restorecon 只改"不符合 file_contexts 的"，对已经
+ * 正确的节点再写一次是纯噪音；getxattr 比 setxattr 便宜一个数量级。
+ */
+static int set_label(const char *path, const char *ctx, int follow)
+{
+    char cur[256];
+    if (get_label(path, cur, sizeof(cur), follow) && strcmp(cur, ctx) == 0)
+        return 1;
+
+    int rc = follow
+        ? setxattr(path, "security.selinux", ctx, strlen(ctx) + 1, 0)
+        : lsetxattr(path, "security.selinux", ctx, strlen(ctx) + 1, 0);
+    if (rc != 0) {
         /* 内核拒绝陌生 context 会返回 EINVAL/ENOTSUP：这类要报出来，
          * 因为往往意味着策略里还没定义这个 type（顺序红线的典型症状） */
         fprintf(stderr, "selinux: 给 %s 打标签失败: %s\n", path, strerror(errno));
@@ -424,9 +450,13 @@ static int set_label(const char *path, const char *ctx)
     return 0;
 }
 
-static int label_tree(const char *root, const char *ctx, int *done, int *fail)
+static int label_tree(const char *root, const char *ctx,
+                      int *done, int *skipped, int *fail)
 {
-    if (set_label(root, ctx) == 0) (*done)++; else (*fail)++;
+    int r = set_label(root, ctx, 1);
+    if (r == 0) (*done)++;
+    else if (r == 1) (*skipped)++;
+    else (*fail)++;
 
     DIR *d = opendir(root);
     if (!d) return 0;      /* 不是目录就到这儿 */
@@ -442,11 +472,13 @@ static int label_tree(const char *root, const char *ctx, int *done, int *fail)
         if (lstat(path, &st) != 0) continue;
         if (S_ISLNK(st.st_mode)) {
             /* 符号链接要用 lsetxattr，否则会跟到目标上去 */
-            if (lsetxattr(path, "security.selinux", ctx, strlen(ctx) + 1, 0) == 0) (*done)++;
+            r = set_label(path, ctx, 0);
+            if (r == 0) (*done)++;
+            else if (r == 1) (*skipped)++;
             else (*fail)++;
             continue;
         }
-        label_tree(path, ctx, done, fail);
+        label_tree(path, ctx, done, skipped, fail);
     }
     closedir(d);
     return 0;
@@ -690,17 +722,36 @@ static int cmd_pending(void)
  * 给 /data/adb/boss 递归打标签。/data 挂载之后才能跑。 */
 static int cmd_label(int argc, char **argv)
 {
-    const char *path = argc >= 2 ? argv[1] : BOSS_DIR;
-    const char *ctx  = argc >= 3 ? argv[2] : "u:object_r:boss_file:s0";
+    int quiet = 0;
+    const char *path = NULL, *ctx = NULL;
+
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--quiet") || !strcmp(argv[i], "-q")) quiet = 1;
+        else if (!path) path = argv[i];
+        else if (!ctx)  ctx = argv[i];
+    }
+    if (!path) path = BOSS_DIR;
+    if (!ctx)  ctx = "u:object_r:boss_file:s0";
 
     struct stat st;
     if (stat(path, &st) != 0) {
-        fprintf(stderr, "selinux: %s 不存在\n", path);
+        if (!quiet) fprintf(stderr, "selinux: %s 不存在\n", path);
         return 1;
     }
-    int done = 0, fail = 0;
-    label_tree(path, ctx, &done, &fail);
-    printf("selinux: 打标签 %s → %s：成功 %d / 失败 %d\n", path, ctx, done, fail);
+
+    /* 没有 selinuxfs（内核未编译 SELinux，或跑在容器里）就别碰 xattr：
+     * setxattr 会稳定返回 ENOTSUP，报一屏错但什么也做不了。
+     * 这条路径开机时会走到，所以必须是"静默成功"，不能当失败传给 boot。 */
+    if (!selinux_available()) {
+        if (!quiet) printf("selinux: 无 selinuxfs，跳过打标签\n");
+        return RC_OK;
+    }
+
+    int done = 0, skipped = 0, fail = 0;
+    label_tree(path, ctx, &done, &skipped, &fail);
+    if (!quiet)
+        printf("selinux: 打标签 %s → %s：写入 %d / 已正确 %d / 失败 %d\n",
+               path, ctx, done, skipped, fail);
     return fail > 0 ? RC_PARTIAL : RC_OK;
 }
 
@@ -783,7 +834,7 @@ static void usage(void)
         "  load  <file>           把 patch 好的策略写进内核（selinux_setup 阶段用）\n"
         "  live  [规则文件]       运行时注入；不给文件则消费 pending 队列\n"
         "  pending                只消费 pending 队列\n"
-        "  label [path] [ctx]     递归打标签（默认 " BOSS_DIR " → boss_file）\n"
+        "  label [--quiet] [path] [ctx]  递归打标签（默认 " BOSS_DIR " → boss_file，幂等）\n"
         "\n"
         "返回码：0 全部应用 / 2 无引擎（规则进了 pending，不是成功）/\n"
         "        3 部分应用（有规则被跳过） / 1 失败\n");

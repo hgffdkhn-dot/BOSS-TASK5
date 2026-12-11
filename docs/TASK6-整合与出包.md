@@ -164,13 +164,13 @@ minSdk 就是 26，所以**不需要** PNG 回退，`mipmap-anydpi-v26` 已覆�
 ```
 1. veritpath inject  →  init_boot.veritpath.img
 2. fastboot flash init_boot
-3. 开机 → ls -l /proc/1/exe        ← 必须指向 boss，否则后面全是空的
+3. 开机 → boss init probe          ← HIJACK_ACTIVE 必须非 0，否则后面全是空的
 4. adb install boss-app-debug.apk
 5. 打开 App → 首次连接 daemon 时抢注 manager.uid
 ```
 
 **第 3 步和第 5 步的先后不能颠倒**：manager 抢注的前提是 daemon 已经跑起来，
-而 daemon 靠 init 接管拉起来。`/proc/1/exe` 没指向 boss 时打开 App，
+而 daemon 靠 init 接管拉起来。`HIJACK_ACTIVE` 为 0 时打开 App，
 表现为"所有功能都显示被拒绝"——而真因是**没人拉它起来**。
 
 ---

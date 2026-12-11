@@ -29,6 +29,9 @@ import java.io.File
  * 单靠 Mutex 不够——Kotlin 协程的 Mutex 只保证同一时刻一个协程，
  * 但如果调度到不同线程、而输出捕获是进程级的，仍然可能出问题。
  *
+ * ⚠️ 这把 Mutex **不可重入**：`serial{}` 里再调 `serial{}`（含内部走
+ * `run()` 的写法）会永久挂起。串行边界只在最外层，内部一律用 `runRaw()`。
+ *
  * ## 坑 3：别在主线程调
  *
  * GKI 1.0 的 boot.img 接近 190MB，解析要花时间。全部走 Dispatchers.IO。
@@ -135,6 +138,16 @@ class PatchRepository(private val app: Context) {
      * 双重保险：单线程调度器 + Mutex。只加 Mutex 不够——
      * 它只保证同一时刻一个协程，而 dup2 是进程级的。
      *
+     * ## ⚠️ 这个 Mutex **不可重入**
+     * `serial { }` 里再调一次 `serial { }`（或调 `run()`，它内部就是 serial）
+     * 会第二次 `withLock` 同一个 Mutex，而 kotlinx 的 Mutex 不带重入计数——
+     * 协程就地永久挂起，页面上的 `busy` 再也不会变回 false。
+     *
+     * 所以：**串行边界只允许在最外层**。需要在 serial 内部发命令时一律调
+     * `runRaw()`，它假定调用方已经持有锁。
+     * （这条不是理论风险：probe/inject/analyzeJson 曾经都写成
+     *  `serial { run(...) }`，结果是修补页点"分析"直接卡死。）
+     *
      * ## setTempDir：现在是**可选**的
      *
      * 上游第三次改（2026-09-29 同步）把捕获从文件换成了 **pipe 排空到内存**：
@@ -177,7 +190,7 @@ class PatchRepository(private val app: Context) {
         }
 
     /**
-     * ⚠️ 输出有上限，超了会**静默截断**。
+     * 输出有上限，超了会**静默截断**。
      *    native 侧把 pipe 调到 1MiB（best effort）并设成非阻塞，
      *    但直到 `vp_capture_stop()` 才排空——期间写入若超过缓冲区就返回 EAGAIN，
      *    那部分内容直接丢了，不报错、不提示。
@@ -187,6 +200,16 @@ class PatchRepository(private val app: Context) {
      */
     private suspend fun run(vararg args: String): Veritpath.Result =
         serial { Veritpath.run(*args) }
+
+    /**
+     * 不取锁的 `run`。**只允许在 `serial { }` 内部调用**。
+     *
+     * 存在的唯一理由是绕开 Mutex 不可重入：需要串行的复合操作
+     * （先 analyze 再按结果 inject、拼多个 flag 的一次性调用）必须在
+     * 同一把锁里跑完，否则中间会被别的协程插进来改乱输出捕获。
+     */
+    private fun runRaw(vararg args: String): Veritpath.Result =
+        Veritpath.run(*args)
 
     /** 分析镜像：`analyze --brief --boot <path>` */
     suspend fun analyze(imagePath: String): Veritpath.Result =
@@ -200,7 +223,7 @@ class PatchRepository(private val app: Context) {
     suspend fun analyzeJson(imagePath: String, role: String? = null): String =
         serial {
             val flag = if (role == null || role == "auto") null else roleFlag(role)
-            run(*buildList {
+            runRaw(*buildList {
                 add("analyze"); add("--json")
                 flag?.let { add(it) }
                 add(imagePath)
@@ -242,36 +265,33 @@ class PatchRepository(private val app: Context) {
      * @param role null/auto 时让 CLI 按内容识别
      */
     /* ================================================================
-     * ⚠️ 上游 Java 绑定的拼装 bug（**已实测确认**，不要再用 Veritpath.analyze/inject）
+     * 关于"上游 Java 绑定把 argv 拼错"——历史，已修，但**别把这条经验丢掉**
      *
-     * 上游 Java 绑定里（Veritpath 那个类）：
+     * 上游 0.2.0 之前的 Java 绑定是：
      *     String[] head = {"inject", "-p", payload, "-o", out};
      *     return run(concat(withFlags(image), head, extraArgs));
-     *
-     * concat(first=withFlags, second=head) 把镜像 flag 排在了子命令**前面**，
-     * 拼出来是：
+     * concat(first=withFlags, second=head) 把镜像 flag 排在了子命令**前面**：
      *     ["--init-boot", "/path", "inject", "-p", pay, "-o", out]
+     * 而 native 取 **argv[0]** 当子命令，于是：
+     *     JNI 侧 → "unknown command: --init-boot"，退出码 1
+     *     CLI 侧 → GNU getopt 会重排参数，实际跑成了 unpack（更隐蔽）
      *
-     * 而 native 的 vp_cli_run() 取 **argv[0]** 当子命令，于是：
-     *     JNI 侧  → "veritpath: unknown command: --init-boot"，退出码 1
-     *     CLI 侧  → GNU getopt 会重排参数，实际跑成了 unpack（更隐蔽！）
+     * 上游现在已修（head 在前，且 run() 会对 args[0] 以 '-' 开头直接抛异常），
+     * `Veritpath.analyze/inject` 已经可以正常用。
      *
-     * 实测（同一个 harness）：
-     *     [上游拼法] rc=1  → unknown command: --init-boot
-     *     [正确拼法] rc=0  → 正常产出镜像
-     *
-     * 所以上游那三个辅助方法**全都不能用**。
-     * 上游的 tools/test_jni.sh 测不到这个 bug——它用自己的 harness
-     * 直接传 ["analyze","--brief","--boot",img]，绕过了 Java 的拼装。
-     *
-     * 本文件所有调用都改成自拼 argv：**子命令固定放 argv[0]**。
+     * 那为什么这里仍然自己拼 argv：
+     *   ① `--keep-trailing` / `--permissive` / `--segment` 上游没暴露成参数，
+     *      只能走 extraArgs；既然一定要拼，就别一半用辅助方法一半手拼——
+     *      两种拼法混在一起时，排查"参数到底传没传进去"要多读一层。
+     *   ② 这一个地方出错，全部命令一起错；散在四个调用点就要修四次。
+     *   ③ 子命令固定放 argv[0] 是**契约**，写成字面量比依赖上游实现更稳。
      * ================================================================ */
 
     suspend fun probe(imagePath: String, role: String? = null): Veritpath.Result =
-        // 同样自己拼：上游那几个辅助方法的拼装顺序是错的（见下）。
+        // 自拼 argv：子命令固定在 argv[0]，理由见上面那段。
         serial {
             val flag = if (role == null || role == "auto") null else roleFlag(role)
-            run(*buildList {
+            runRaw(*buildList {
                 add("analyze"); add("--brief")
                 flag?.let { add(it) }
                 add(imagePath)
@@ -290,14 +310,14 @@ class PatchRepository(private val app: Context) {
         outDir: String,
         role: String? = null,
     ): Veritpath.Result = serial {
-        run(*injectArgs(imagePath, payloadDir, outDir, role, false))
+        runRaw(*injectArgs(imagePath, payloadDir, outDir, role, false))
     }
 
     /**
      * 拼 inject 的 argv。**子命令必须在 argv[0]**。
      *
-     * ⚠️ 为什么不用上游那个 inject 辅助方法：见下面
-     *    [上游 Java 绑定的拼装 bug]，它拼出来的顺序根本执行不了。
+     * ⚠️ 为什么不用上游那个 inject 辅助方法：见上面
+     *    [关于"上游 Java 绑定把 argv 拼错"] 那段。
      */
     private fun injectArgs(
         imagePath: String,
@@ -338,6 +358,7 @@ class PatchRepository(private val app: Context) {
      *
      * ⚠️ 上游 Java 侧没给这个选项做专门 API（`Veritpath` 里没有 keepTrailing），
      *    但 `inject(Image, dir, out, extraArgs...)` 收可变参数，可以传 flag。
+     *    这里仍走 injectArgs()：同一处拼装，避免两条 path 的 flag 顺序漂移。
      */
     suspend fun injectKeepTrailing(
         imagePath: String,
@@ -345,7 +366,7 @@ class PatchRepository(private val app: Context) {
         outDir: String,
         role: String? = null,
     ): Veritpath.Result = serial {
-        run(*injectArgs(imagePath, payloadDir, outDir, role, true))
+        runRaw(*injectArgs(imagePath, payloadDir, outDir, role, true))
     }
 
     /** 刷之前自检：`verify <image>` */

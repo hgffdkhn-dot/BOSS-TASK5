@@ -174,8 +174,6 @@ class PatchViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun refreshOutputs() = work { _patched.value = repo.outputs() }
-
     fun clearAll() = work {
         repo.clearCache()
         _imagePath.value = null

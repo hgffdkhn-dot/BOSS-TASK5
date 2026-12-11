@@ -178,7 +178,7 @@ static inline int boss_blob_next(const char *buf, size_t len, size_t *off,
     return 1;
 }
 
-/* ---- policy.c ---- */
+/* ---- 策略引擎：实现已迁到 rust/src/policy.rs，下面这些声明与 ABI 不变 ---- */
 enum { BOSS_DECISION_DENY = 0, BOSS_DECISION_ALLOW = 1, BOSS_DECISION_PROMPT = 2 };
 
 struct boss_rule {
@@ -282,6 +282,9 @@ struct boss_mount {
 int  boss_mount_scan(struct boss_mount ***out);
 /* 这条挂载是不是 BOSS 引入的：源在 BOSS_DIR 下，或是盖在只读分区上的 tmpfs 覆盖层。 */
 int  boss_mount_is_boss(const struct boss_mount *m);
+/* BOSS_DIR 的运行时视图。rust-core 用它做挂载源前缀判定，保证 Rust 库
+ * 与当前二进制看到的是同一个目录（测试构建里是 /tmp/boss-test）。 */
+const char *boss_dir_str(void);
 /* 只读分区名单（system / vendor / product / system_ext / odm），供 verify 与 hide 共用 */
 extern const char *const boss_ro_parts[];
 

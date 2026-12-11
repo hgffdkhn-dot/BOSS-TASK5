@@ -29,7 +29,9 @@ fun HomeScreen(vm: BossViewModel, status: BossStatus?) {
 
     Column(Modifier.fillMaxSize().padding(vertical = 8.dp)) {
 
-        if (status != null && !status.hijacked) {
+        /* installed 也要一起判：bossd 没跑的时候 probe 根本执行不了，
+         * 这时候报"接管未生效"会把注意力引到错误的方向（先起 daemon）。 */
+        if (status != null && status.installed && status.hijackNeeded && !status.hijacked) {
             Card(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                 colors = CardDefaults.cardColors(
@@ -40,9 +42,11 @@ fun HomeScreen(vm: BossViewModel, status: BossStatus?) {
                         color = MaterialTheme.colorScheme.onErrorContainer)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "/proc/1/exe 不指向 BOSS。在 Android 10+ 的两段式 init 设备上，" +
-                        "模块挂载 / 无修改清单 / 脚本 / 隐藏一次都不会执行——" +
-                        "后面看到的「什么都没生效」几乎都是这一条引起的，先修它。",
+                        "这台是两段式 init（2SI）的设备，但 /system/bin/init 上没有 BOSS 的" +
+                        "接管痕迹。这种情况下模块挂载 / 无修改清单 / 脚本 / 隐藏一次都不会" +
+                        "执行——后面看到的「什么都没生效」几乎都是这一条引起的，先修它。" +
+                        "真机排查：boss init probe 看 LAYOUT 与 HIJACK_ACTIVE，" +
+                        "再 dmesg | grep boss 看 bind 失败原因。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onErrorContainer)
                 }
@@ -54,7 +58,11 @@ fun HomeScreen(vm: BossViewModel, status: BossStatus?) {
                 Text("读取中…", style = MaterialTheme.typography.bodyMedium)
             } else {
                 KV("bossd", if (status.installed) "运行中" else "未运行", warn = !status.installed)
-                KV("init 接管", if (status.hijacked) "已生效" else "未生效", warn = !status.hijacked)
+                KV("init 接管", when {
+                    !status.hijackNeeded -> "无需接管（老布局）"
+                    status.hijacked -> "已生效"
+                    else -> "未生效"
+                }, warn = status.hijackNeeded && !status.hijacked)
                 KV("版本", status.version)
                 KV("协议", "v${status.protoVersion}")
                 KV("SELinux", status.selinux)

@@ -1,7 +1,7 @@
 /* 任务6 · BOSS 客户端（manager）身份识别
  *
  * 为什么需要这个文件：
- *   默认策略是 deny（policy.c 的 kDefaultPolicy）。BOSS App 本身是个普通
+ *   默认策略是 deny（见 rust/src/policy.rs 的 DEFAULT_POLICY）。BOSS App 本身是个普通
  *   app，它的 uid 不可能预先写进 policy.conf——它连 /data/adb/boss 都进不去
  *   （0700 root）。于是出现鸡生蛋问题：**App 必须先被放行，才能写下放行自己
  *   的规则**。这就是任务6 接手时"BOSS 前端授权"那一格空着的真正原因。

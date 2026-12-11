@@ -20,18 +20,31 @@ class BossRepository {
     suspend fun status(): BossStatus = withContext(Dispatchers.IO) {
         val up = BossCli.ping()
         val ver = BossCli.version().output.trim()
-        // 劫持判定：/proc/1/exe 指向 BOSS = 成功。
-        // 这是任务5 交接文档里"接手一台没验过的机器，第一件事"——
-        // 它比翻日志快得多，那个阶段日志可能一个字节都没有。
-        val exe = BossIpc.exec("/system/bin/readlink /proc/1/exe",
-            flags = BossIpc.Flag.NOLOG, timeoutMs = 5_000).output.trim()
+
+        /* 接管判定：交给 C 侧的 `boss init probe`，原因是**这里本来就判不出来**。
+         *
+         * 旧实现读 `/proc/1/exe` 的 readlink 看有没有 "boss"。但 cmd_stage2 在完成
+         * 早期注入后必然 `execv(真实 init)` 交还执行权（不交还就是顶替 init，反而
+         * 更危险），所以稳定态下 pid 1 一直是原厂 init——readlink 恒为
+         * /system/bin/init，跟接管成功与否无关。那条判定**恒为 false**，
+         * 首页于是永远挂一条"init 接管未生效"的红色警报。
+         *
+         * 真正的证据是接管留下的痕迹（bind mount / hexpatch），只有 C 侧
+         * 拿得到挂载表，所以判定放在 boss init probe 里，这里只解析结果。 */
+        val probe = BossCli.initProbe().output
+        val hijackState = Regex("HIJACK_ACTIVE:(\\d+)").find(probe)
+            ?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val hijackNeeded = Regex("HIJACK_NEEDED:(\\d+)").find(probe)
+            ?.groupValues?.get(1)?.toIntOrNull()?.let { it != 0 } ?: true
+
         val selinux = BossIpc.exec("/system/bin/getenforce",
             flags = BossIpc.Flag.NOLOG, timeoutMs = 5_000).output.trim()
         val modules = Parsers.modules(BossCli.moduleList().output)
         val sl = Parsers.systemlessStatus(BossCli.systemlessStatus().output)
         BossStatus(
             installed = up,
-            hijacked = exe.contains("boss"),
+            hijacked = hijackState > 0,
+            hijackNeeded = hijackNeeded,
             version = ver.substringAfter("BOSS ").substringBefore(" ").ifEmpty { ver },
             protoVersion = Regex("proto v(\\d+)").find(ver)?.groupValues?.get(1)?.toIntOrNull() ?: 0,
             selinux = selinux.ifEmpty { "unknown" },
@@ -43,10 +56,6 @@ class BossRepository {
             // 但环境照样可能暴露 ramdisk —— 那正是"先在虚拟机里试"的用户要看的。
             ramdisk = runCatching { RamdiskProbe.find() }.getOrNull(),
         )
-    }
-
-    suspend fun systemless(): SystemlessStatus = withContext(Dispatchers.IO) {
-        Parsers.systemlessStatus(BossCli.systemlessStatus().output)
     }
 
     suspend fun verify(saveBaseline: Boolean = false): VerifyReport = withContext(Dispatchers.IO) {
@@ -64,12 +73,18 @@ class BossRepository {
     suspend fun denyAdd(pkg: String) = withContext(Dispatchers.IO) { BossCli.hideDenyAdd(pkg) }
     suspend fun denyDel(pkg: String) = withContext(Dispatchers.IO) { BossCli.hideDenyDel(pkg) }
 
+    /** 写 props.conf 模板（`boss hide props --save-template`）。 */
+    suspend fun hidePropsTemplate(): BossIpc.Result = withContext(Dispatchers.IO) {
+        BossCli.hidePropsTemplate()
+    }
+
     suspend fun modules(): List<ModuleInfo> = withContext(Dispatchers.IO) {
         Parsers.modules(BossCli.moduleList().output)
     }
 
-    suspend fun modulePlan(): String = withContext(Dispatchers.IO) {
-        BossCli.modulePlan().output
+    /** 模块挂载计划（dry run）。返回原始 Result：退出码要给人看，别只留输出。 */
+    suspend fun modulePlan(): BossIpc.Result = withContext(Dispatchers.IO) {
+        BossCli.modulePlan()
     }
 
     suspend fun policy(): PolicySnapshot = withContext(Dispatchers.IO) {

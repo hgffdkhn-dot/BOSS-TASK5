@@ -267,6 +267,18 @@ static const char *const boss_builtin_rules[] = {
     "allow boss logd_socket sock_file getattr",
     "allow boss pstorefs dir search",
     "allow boss pstorefs file read",
+    "allow boss data_file_type dir relabelfrom",
+    "allow boss data_file_type file relabelfrom",
+    "allow boss data_file_type lnk_file relabelfrom",
+    "allow boss data_file_type sock_file relabelfrom",
+    "allow boss boss_file dir relabelfrom",
+    "allow boss boss_file file relabelfrom",
+    "allow boss boss_file lnk_file relabelfrom",
+    "allow boss boss_file sock_file relabelfrom",
+    "allow boss boss_file dir relabelto",
+    "allow boss boss_file file relabelto",
+    "allow boss boss_file lnk_file relabelto",
+    "allow boss boss_file sock_file relabelto",
 };
 
 #define BOSS_BUILTIN_RULES_N (sizeof(boss_builtin_rules) / sizeof(boss_builtin_rules[0]))

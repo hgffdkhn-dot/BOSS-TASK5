@@ -84,11 +84,44 @@ android {
         compose = true
     }
 
+    /* ---- 签名 ----
+     *
+     * release 包必须用**正式** key 签：debug key 签出来的包既不能覆盖安装
+     * 到已发布版本上，也不被任何分发渠道接受。
+     *
+     * 凭据不进仓库。需要发版时在仓库根建 keystore.properties：
+     *     storeFile=/abs/path/boss.jks
+     *     storePassword=...
+     *     keyAlias=boss
+     *     keyPassword=...
+     * （模板见 keystore.properties.example，已 .gitignore）
+     *
+     * 没有这个文件时**不签名**，产物名为 app-release-unsigned.apk——
+     * 文件名本身就写着"没签"，比悄悄用 debug key 签一个看起来正常的包安全得多。
+     */
+    val keystoreProps = java.util.Properties().apply {
+        val f = rootProject.file("keystore.properties")
+        if (f.exists()) f.inputStream().use { load(it) }
+    }
+    val hasSigning = !keystoreProps.getProperty("storeFile").isNullOrBlank()
+
+    signingConfigs {
+        if (hasSigning) {
+            create("release") {
+                storeFile = file(keystoreProps.getProperty("storeFile"))
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            if (hasSigning) signingConfig = signingConfigs.getByName("release")
         }
     }
 

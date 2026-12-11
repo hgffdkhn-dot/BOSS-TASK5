@@ -1,0 +1,27 @@
+[package]
+name = "boss-core"
+version = "0.1.0"
+edition = "2021"
+description = "BOSS 的挂载表解析与策略引擎（替换 src/mntinfo.c 与 src/policy.c）"
+
+[lib]
+name = "boss_core"
+crate-type = ["staticlib"]
+
+# 体积是硬约束（ramdisk 放不下就是全盘方案作废），四个旋钮都要拧：
+#   opt-level=3 + fat LTO + codegen-units=1  → 跨 crate 内联，去死代码
+#   panic=abort                              → 不拉 unwinding 表
+#   strip                                    → 不留符号表
+# 另外整个 crate 是 no_std（见 src/lib.rs 顶部），std 的 fmt/IO/backtrace
+# 一个字节都不进产物——这是它比"直接 use std"小一个数量级的原因。
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+overflow-checks = false
+debug = false
+
+[profile.release.package."*"]
+opt-level = 3
