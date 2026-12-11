@@ -123,25 +123,38 @@ jobs:
       # 所以每个标准都编译一遍，并且警告即错误。
       #
       # ⚠️ 挂载表解析与策略引擎在 rust/（src/policy.c、src/mntinfo.c 已删），
-      #    直接 cc src/*.c 必须把静态库一起链上，否则全是 undefined reference。
-      #    这里刻意不用 make：make 会把 -Werror 之外的警告策略覆盖掉。
+      #    必须把静态库一起链上，否则全是 undefined reference。
+      #    这里刻意不用 make 编产物：make 会把 -Werror 之外的警告策略覆盖掉。
+      #
+      # ⚠️ 但**源码清单**要问 make（make -s print-srcs），不要写 src/*.c。
+      #    从旧工作区覆盖式上传时，已删除的 src/policy.c 会留在树里，
+      #    通配符把它一起编进来 → 与 policy_cli.c 的 boss_policy_main 撞符号
+      #    ("multiple definition")。这条在 CI 上真的红过，而本地全绿。
       - name: 构建 Rust 核心（后面每个编译都要链它）
         run: |
           cargo build --release --manifest-path rust/Cargo.toml
           ls -l rust/target/release/libboss_core.a
 
+      - name: 源码树卫生（残留的已删除文件会让通配符编出重复符号）
+        run: bash tools/tree_guard.sh
+
       - name: 逐个 C 标准编译，警告即错误
         run: |
+          SRCS=$(make -s print-srcs)
+          echo "源码清单：$SRCS"
           for std in c99 c11 c17 gnu99 gnu11 gnu17; do
             echo "--- -std=$std"
+            # shellcheck disable=SC2086
             cc -O2 -std=$std -Wall -Wextra -Werror \
-               -DBOSS_DIR='"/tmp/boss-test"' -Isrc src/*.c \
+               -DBOSS_DIR='"/tmp/boss-test"' -Isrc $SRCS \
                rust/target/release/libboss_core.a -ldl -o /tmp/boss-$std
           done
 
       - name: 不带任何 feature-test macro
         run: |
-          cc -O2 -std=c11 -Wall -Wextra -Werror -Isrc src/*.c \
+          SRCS=$(make -s print-srcs)
+          # shellcheck disable=SC2086
+          cc -O2 -std=c11 -Wall -Wextra -Werror -Isrc $SRCS \
              rust/target/release/libboss_core.a -ldl -o /tmp/boss-plain
 
       - name: 静态构建（dlopen 不可用，SELinux 走 /proc/self/attr/exec）
@@ -153,8 +166,10 @@ jobs:
       - name: clang 复核（runner 自带，警告不阻断）
         run: |
           clang --version || echo "no clang, skipped"
+          SRCS=$(make -s print-srcs)
+          # shellcheck disable=SC2086
           clang -O2 -std=c11 -Wall -Wextra -DBOSS_DIR='"/tmp/boss-test"' \
-                -Isrc src/*.c rust/target/release/libboss_core.a -ldl -o /tmp/boss-clang || true
+                -Isrc $SRCS rust/target/release/libboss_core.a -ldl -o /tmp/boss-clang || true
 
   payload:
     name: payload 端到端（veritpath 实际注入）
@@ -237,6 +252,14 @@ jobs:
           fi
           ls -d "$SDK"/ndk/* 2>/dev/null || true
 
+      # Rust 核心要按 ABI 各编一份。不预装的话 build-ndk.sh 会在
+      # rust/build.sh 里明确报"未安装 Rust 标准库: <target>"，日志也会打出来。
+      - name: 准备 Rust 交叉目标
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi \
+                            x86_64-linux-android i686-linux-android
+          rustup target list --installed
+
       - name: 构建 4 个 ABI
         env:
           ANDROID_HOME: ${{ env.ANDROID_HOME || '/usr/local/lib/android/sdk' }}
@@ -258,17 +281,28 @@ jobs:
         run: |
           echo "--- 编译器 ---"
           ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/ndk/* 2>/dev/null || echo "没找到 NDK"
+          echo "--- 各 ABI 的编译日志（tail）---"
+          for f in build/ndk/*.log; do
+            [ -f "$f" ] || continue
+            echo "===== $f"
+            tail -n 25 "$f"
+          done
+
           echo "--- 逐个候选手工验证（看哪个能产出 ET_DYN）---"
           CC=$(ls "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android*-clang 2>/dev/null | head -1)
           if [ -n "$CC" ]; then
+            # 源码清单问 make，且必须链 Rust 库：诊断步骤自己跑不通的话，
+            # 它给出的"链接失败"会把排查方向带偏。
+            SRCS=$(make -s print-srcs)
+            RLIB=rust/target/aarch64-linux-android/release/libboss_core.a
             for flags in "-static-pie" "-static -fPIE -pie" "-fPIE -pie"; do
               echo "  [$flags]"
               # shellcheck disable=SC2086
-              "$CC" -O2 -std=c11 $flags -DBOSS_DIR='"/data/adb/boss"' -Isrc src/*.c -ldl -lm \
-                  -o /tmp/probe 2>/dev/null \
+              "$CC" -O2 -std=c11 $flags -DBOSS_DIR='"/data/adb/boss"' -Isrc $SRCS "$RLIB" -ldl -lm \
+                  -o /tmp/probe \
                 && python3 tools/elf_fix.py /tmp/probe >/dev/null 2>&1 \
                 && python3 tools/elf_fix.py --check /tmp/probe | grep -E 'e_type|PT_TLS' \
-                || echo "    链接失败"
+                || echo "    链接失败（错误见上）"
             done
           else
             echo "没有可探测的交叉编译器"

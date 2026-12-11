@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <getopt.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -111,11 +112,28 @@ static const char *base_name(const char *p)
     return s ? s + 1 : p;
 }
 
+/* 测试夹具用的旁路：非 root 下模拟 init 的调用约定。
+ *
+ * 为什么需要：真机上 init 永远是 root，所以 `boss init` 拒绝降级是对的。
+ * 但 tools/stage2_test.sh 要断言的恰恰是"阶段参数有没有被正确转发"——
+ * 这和权限毫无关系，却在 CI（runner 是普通用户）上被这条检查整段挡住，
+ * 表现是 6 项全 FAIL，看起来像功能坏了。加一个显式开关，比让 CI 长期
+ * 跑 sudo 更可控：sudo 会改变 HOME/环境，测试反而更容易假绿。
+ *
+ * 只对 init 生效，且名字里带 TEST。真机的 init 环境是干净的，
+ * 不会有人给它设变量；就算设了，非 root 也做不成什么事。 */
+static int nonroot_init_allowed(const struct boss_applet *a)
+{
+    if (strcmp(a->name, "init") != 0) return 0;
+    const char *v = getenv("BOSS_TEST_NONROOT_INIT");
+    return v && v[0] == '1' && v[1] == '\0';
+}
+
 /* 真正执行一个 applet：needs_root 的组件在非 root 下必须明确报错，
  * 不能静默失败——静默失败在开机脚本里会表现为"功能没生效"的幽灵 bug。 */
 static int run_applet(const struct boss_applet *a, int argc, char **argv)
 {
-    if (a->needs_root && geteuid() != 0) {
+    if (a->needs_root && geteuid() != 0 && !nonroot_init_allowed(a)) {
         fprintf(stderr, "boss: %s 需要 root 权限（当前 euid=%u）\n",
                 a->name, (unsigned)geteuid());
         return 1;

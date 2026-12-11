@@ -28,3 +28,18 @@ mod sys;
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     loop {}
 }
+
+/// 静态链接 aarch64 时必须存在的符号。
+///
+/// `compiler_builtins` 在 aarch64 上会生成一条对 `rust_eh_personality` 的
+/// 引用（`DW.ref.rust_eh_personality`，用于异常表重定位）。
+/// `panic = "abort"` 并不会让这条引用消失，而**动态**链接时它由 bionic 的
+/// libunwind 提供，所以 `-fPIE -pie` 能过、`-static-pie` 过不了：
+///
+///     ld.lld: error: undefined symbol: rust_eh_personality
+///
+/// ramdisk 里的二进制必须是静态的（设备上没有动态链接器可用），
+/// 所以这里给一个空实现。我们不做 unwinding，这个函数永远不会被调用；
+/// 它存在的唯一意义是让链接器闭嘴。
+#[no_mangle]
+pub extern "C" fn rust_eh_personality() {}

@@ -26,18 +26,40 @@ BIN=$PWD/build/boss
 WORK=/tmp/boss-stage2-test
 ARGS=$WORK/init-args.txt
 
-# /sepolicy 是 find_policy 的候选之一。沙盒里没有真机策略，造一个假的
-# 让 cmd_setup 能走到"无引擎 → 落 pending"，从而证明子进程真的跑了注入。
-# 用完删掉——留着会污染后续测试。
-FAKE_SEPOLICY=/sepolicy
+# 策略源：沙盒里没有真机 /sepolicy，造一个假的让 cmd_setup 能走到
+# "无引擎 → 落 pending"，从而证明子进程真的跑了注入。
+#
+# ⚠️ 以前是直接 echo fake > /sepolicy。CI runner 是普通用户，
+#    那一步 Permission denied，后面整串用例连锁失败——
+#    看起来像"功能坏了"，实际是测试夹具自己没权限。
+#    现在走 BOSS_SEPOLICY_SRC（src/selinux.c 的 find_policy 认它），
+#    落在 $WORK 里，不需要任何特权路径。
+FAKE_SEPOLICY=$WORK/sepolicy
+export BOSS_SEPOLICY_SRC=$FAKE_SEPOLICY
 
+# 非 root：`boss init` 默认拒绝执行（真机上 init 永远是 root）。
+# 这里要验的是"阶段参数有没有转发"，与权限无关，所以显式开测试旁路。
+# 不开的话 CI 上 6 项全 FAIL，什么都测不到。
+if [ "$(id -u)" -ne 0 ]; then
+    export BOSS_TEST_NONROOT_INIT=1
+    echo "（非 root：已开 BOSS_TEST_NONROOT_INIT，只验参数转发；权限分支未覆盖）"
+fi
+
+. "$(dirname "$0")/_cleanup.sh"
+
+# 用例 1/2 会真的把 daemon 拉起来（cmd_stage2 的 second_stage 分支）。
+# 不杀的话它会一直占着抽象 socket @bossd，下一个脚本连到的是这个
+# BOSS_DIR 的 daemon——"单独跑全绿、连着跑一半失败"的经典来源。
 cleanup() {
     rm -rf "$WORK"
-    [ -f "$FAKE_SEPOLICY" ] && rm -f "$FAKE_SEPOLICY"
+    boss_stop_daemons
 }
 trap cleanup EXIT
 
-if [ ! -x "$BIN" ]; then echo "缺 $BIN —— 先跑 make test"; exit 1; fi
+# 自己建，不指望"前面某个脚本已经 make 过"。
+# CI 里几个脚本顺序跑，删掉/重排一个就会暴露这种隐藏依赖——
+# 症状是"缺 build/boss"，看起来像环境问题，其实是脚本没闭环。
+make test >/dev/null 2>&1 || { echo "构建失败（make test）"; exit 1; }
 
 rm -rf "$WORK" /tmp/boss-test
 mkdir -p "$WORK" /tmp/boss-test

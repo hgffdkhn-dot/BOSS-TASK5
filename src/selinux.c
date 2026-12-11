@@ -127,6 +127,15 @@ static const char *live_sources[] = {
 
 static const char *find_policy(int live)
 {
+    /* 测试夹具用的策略源覆盖。真机不会设它（init 的环境是干净的），
+     * 但 CI/沙盒里没有 /sepolicy、也不该往根目录写文件——
+     * tools/stage2_test.sh 需要"策略源存在"才能走到"无引擎 → pending"
+     * 这条分支，以前靠 echo fake > /sepolicy，非 root 直接 Permission denied。 */
+    if (!live) {
+        const char *ov = getenv("BOSS_SEPOLICY_SRC");
+        if (ov && ov[0] && access(ov, R_OK) == 0) return ov;
+    }
+
     const char **cands = live ? live_sources : file_sources;
     for (int i = 0; cands[i]; i++) {
         if (access(cands[i], R_OK) == 0) return cands[i];

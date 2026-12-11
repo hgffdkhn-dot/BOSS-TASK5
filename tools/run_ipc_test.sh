@@ -27,6 +27,9 @@ fi
 BOSS_SRC="${BOSS_SRC:-$ROOT/src}"
 BUILD="$ROOT/build"
 TESTDIR="${BOSS_TEST_DIR:-/tmp/boss-ipc-test}"
+# 带 PID：同一台机器上 root 与非 root 交替跑测试时，固定目录会互相锁死
+# （root 建的文件非 root 写不进去，症状是"cannot open output file: Permission denied"）。
+FALLBACK="/tmp/boss-ipc-build.$$"
 . "$HERE/_cleanup.sh"
 # 抽象 socket 名固定为 @bossd，全机只能有一个 daemon。上一个脚本留下的会让我们连到别人的 BOSS_DIR。
 boss_stop_daemons
@@ -94,12 +97,17 @@ cc -std=c11 -Wall -Wextra -Wno-unused-parameter \
 # 那种情况下 ipc_host_test 在第 3 步会直接 Permission denied。
 # 这里用 root 自己先试一次（noexec 不看 uid，root 一样跑不了），
 # 不行就换 /tmp 重编——总比报一堆指向错误方向的 FAIL 强。
-if ! "$BUILD/ipc_host_test" >/dev/null 2>&1 && [ "$BUILD" != "/tmp/boss-ipc-build" ]; then
-    echo "[i] $BUILD 里的二进制跑不起来，换到 /tmp 重编"
-    BUILD=/tmp/boss-ipc-build
+if ! "$BUILD/ipc_host_test" >/dev/null 2>&1 && [ "$BUILD" != "$FALLBACK" ]; then
+    echo "[i] $BUILD 里的二进制跑不起来，换到 $FALLBACK 重编"
+    BUILD=$FALLBACK
     mkdir -p "$BUILD"
-    ( cd "$BUILD" && cc -O1 -std=c11 -w -DBOSS_DIR="\"$TESTDIR\"" \
-        -o "$BUILD/boss-ipc-fixture" "$BOSS_SRC"/*.c -ldl 2>/dev/null
+    # 源码清单问 make（唯一事实来源）。这里原来写 "$BOSS_SRC"/*.c，
+    # 旧工作区残留的已删除文件会被一起编进来撞符号——和 CI 上 strict/
+    # compat/android 三个 job 红掉的是同一个原因。
+    SRCS=$(cd "$ROOT" && make -s print-srcs)
+    ( cd "$ROOT" && cc -O1 -std=c11 -w -DBOSS_DIR="\"$TESTDIR\"" \
+        -o "$BUILD/boss-ipc-fixture" $SRCS \
+        rust/target/release/libboss_core.a -ldl
       cc -O1 -std=c11 -w -I"$ROOT/app/src/main/cpp" -I"$BOSS_SRC" \
         -o "$BUILD/ipc_host_test" "$HERE/ipc_host_test.c" \
         "$ROOT/app/src/main/cpp/boss_ipc.c" )
@@ -124,7 +132,7 @@ printf 'default = allow\nlog = 1\n' > "$TESTDIR/policy.conf"
 
 "$BOSS_BIN" daemon --foreground >/dev/null 2>&1 &
 DPID=$!
-cleanup() { kill "$DPID" 2>/dev/null; wait "$DPID" 2>/dev/null; boss_stop_daemons; }
+cleanup() { kill "$DPID" 2>/dev/null; wait "$DPID" 2>/dev/null; boss_stop_daemons; rm -rf "$FALLBACK"; }
 trap cleanup EXIT
 
 # 等 socket 起来（起不来时不要傻等）

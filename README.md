@@ -72,7 +72,7 @@ docs/       方案解析与设计、HANDOFF 接力须知、TASK3 交付说明、
 
 ## CI
 
-两组工作流：
+四个工作流：
 
 - `ci.yml`（6 个 job）：冒烟端到端（28 项）、**向下兼容（28 项）**、
   多 `-std` `-Werror` 严格编译、payload 用 veritpath 实际注入校验、
@@ -87,6 +87,7 @@ docs/       方案解析与设计、HANDOFF 接力须知、TASK3 交付说明、
   + 上游回归（确认任务6 没碰坏 2/3/4/5）
 
 ```bash
+bash tools/tree_guard.sh        # 源码树卫生：列出 src/ 里不在构建清单中的残留文件
 bash tools/smoke_test.sh        # 端到端主链路，28 项
 bash tools/compat_test.sh       # 向下兼容：rc 语法下限 / 布局探测 / 协议与命令行（28 项）
 bash tools/component_test.sh    # 任务3 边界与语义细节（root 与非 root 都过）

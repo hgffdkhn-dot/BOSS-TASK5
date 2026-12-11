@@ -32,13 +32,21 @@ KIT=./build/initkit
 # -DBOSS_PROTO_VER=1 能生效的前提是 boss.h 里那个宏用 #ifndef 包住——
 # 包成无条件 #define 的话，这里的 -D 会被盖掉，编出来仍是 v2，测试假绿。
 V1CLIENT=./build/boss-v1client
-# src/*.c 里已经没有 policy.c / mntinfo.c 了（它们在 rust/ 里），
-# 所以这里必须显式带上 Rust 静态库，否则是一堆 undefined reference。
+# 源码清单问 make（唯一事实来源），不要写 src/*.c：
+# 旧工作区覆盖式上传会留下已删除的 src/policy.c，通配符把它一起编进来，
+# 与 policy_cli.c 的 boss_policy_main 撞符号——CI 上正是这么红的。
+SRCS=$(make -s print-srcs) || { echo "拿不到源码清单（make print-srcs）"; exit 1; }
+# 引擎与挂载解析在 rust/，必须显式带静态库，否则是一堆 undefined reference。
 RUSTLIB=rust/target/release/libboss_core.a
 [ -f "$RUSTLIB" ] || bash rust/build.sh >/dev/null 2>&1
-cc -O2 -std=c11 -w -DBOSS_DIR='"/tmp/boss-test"' -DBOSS_PROTO_VER=1 \
-   -o "$V1CLIENT" src/*.c "$RUSTLIB" -ldl 2>/dev/null \
-   || { echo "老客户端构建失败"; exit 1; }
+# 编译错误**不能**吞掉：以前这里写 2>/dev/null，编不过就只剩一句
+# "老客户端构建失败"，看不到真正原因（缺符号？重复定义？），
+# 白白多花一轮排查。留住 stderr，只在成功时闭嘴。
+if ! cc -O2 -std=c11 -w -DBOSS_DIR='"/tmp/boss-test"' -DBOSS_PROTO_VER=1 \
+        -o "$V1CLIENT" $SRCS "$RUSTLIB" -ldl; then
+    echo "老客户端构建失败（上面的编译错误就是原因）"
+    exit 1
+fi
 
 stop_daemon() { pkill -x boss >/dev/null 2>&1; sleep 0.2; }
 stop_daemon

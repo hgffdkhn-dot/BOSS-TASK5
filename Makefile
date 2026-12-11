@@ -20,6 +20,17 @@ SRCS := src/main.c src/util.c src/policy_cli.c src/pty.c \
         src/manager.c src/prompt.c
 .DEFAULT_GOAL := all
 
+# 给 CI 与测试脚本用：把"当前源码清单"打印出来。
+#
+# 存在的理由不是好看。脚本里写 `cc src/*.c` 会在**源码树里有残留旧文件**时
+# 把死代码一起编进来：src/policy.c 与 src/policy_cli.c 都定义 boss_policy_main，
+# 结果是 "multiple definition" —— 而这份残留只有从旧工作区覆盖式上传时才会出现，
+# 本地永远复现不了。CI 上就这么红过一次（strict / compat / android 三个 job 同因）。
+#
+# SRCS 本来就是"要编哪些文件"的唯一事实来源，让脚本问它，而不是自己猜。
+print-srcs:
+	@echo $(SRCS)
+
 OUT  := build/boss
 
 # ---- Rust 核心（rust/boss-core） ----

@@ -42,7 +42,11 @@ WITH_SEPOL=${WITH_SEPOL:-0}
 ABIS=${ABIS:-"arm64 arm x86_64 x86"}
 API=${API:-26}          # payload/manifest.json 的 min_api，改那边记得同步这里
 
-SRCS="$(ls src/*.c)"
+# 源码清单问 make（唯一事实来源），不要 `ls src/*.c`：
+# 旧工作区覆盖式上传会留下已删除的 src/policy.c，通配符把它一起编进来，
+# 与 policy_cli.c 的 boss_policy_main 撞符号 → 4 个 ABI 全灭，
+# 而日志被重定向进 build/ndk/*.log、只看到"所有候选都没产出 ET_DYN"。
+SRCS="$(make -s print-srcs)" || { echo "build-ndk: 拿不到源码清单（make print-srcs）" >&2; exit 1; }
 DIST=dist
 WORK=build/ndk
 
@@ -55,6 +59,12 @@ CANDIDATES=(
   "-static -fPIE -pie -Wl,-pie|-DBOSS_NO_DLOPEN"
   "-fPIE -pie|"
 )
+
+# 体积优化。ramdisk 是硬约束，而静态链接会把整份 bionic 拉进来：
+#   · --gc-sections + -ffunction-sections  砍掉没被引用的库函数
+#   · -Wl,-s                             链接时 strip（不依赖 llvm-strip 在 PATH）
+# 实测 arm64：2.6MB → 440KB。不加这两个标志也能跑，但会白白占掉两兆 ramdisk。
+SIZE_FLAGS="-ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-s -Wl,--icf=all"
 
 say()  { printf '%s\n' "$*"; }
 die()  { printf 'build-ndk: %s\n' "$*" >&2; exit 1; }
@@ -122,6 +132,16 @@ cc_for() {   # cc_for <triple> -> 打印编译器路径
     return 1
 }
 
+rust_target_for() {   # rust_target_for <abi> -> rustup 的 target 名
+    case "$1" in
+        arm64)  printf 'aarch64-linux-android' ;;
+        arm)    printf 'armv7-linux-androideabi' ;;
+        x86_64) printf 'x86_64-linux-android' ;;
+        x86)    printf 'i686-linux-android' ;;
+        *)      return 1 ;;
+    esac
+}
+
 case_abi() {   # case_abi <abi> -> 打印 triple（**不带**结尾连字符，
                # cc_for 会自己拼 "${triple}${API}-clang"）
     case "$1" in
@@ -161,9 +181,22 @@ mkdir -p "$DIST" "$WORK"
 # ---------------------------------------------------------------------
 build_one() {   # build_one <abi>
     local abi="$1" triple cc out base extra try_extra flags chosen=""
+    local rtarget rlib
     triple=$(case_abi "$abi") || { say "  $abi: 未知 ABI"; return 1; }
     cc=$(cc_for "$triple") || { say "  $abi: 缺编译器 ${triple}${API}-clang"; return 1; }
     out="$DIST/boss-android-$abi"
+
+    # 挂载表解析与策略引擎在 rust/。不编这一份就是一堆
+    # undefined reference to boss_policy_load / boss_mount_scan，
+    # 而且报错只会出现在 build/ndk/$abi.log 里——曾经因此盲飞过一轮。
+    rtarget=$(rust_target_for "$abi") || { say "  $abi: 未知 ABI"; return 1; }
+    rlib="rust/target/$rtarget/release/libboss_core.a"
+    say "  $abi: 编 Rust 核心（$rtarget）"
+    if ! bash rust/build.sh android "$cc" "$rtarget" >>"$WORK/$abi.log" 2>&1; then
+        say "  $abi: ✗ Rust 核心交叉编译失败（见 $WORK/$abi.log）"
+        tail -n 15 "$WORK/$abi.log" | sed 's/^/      /'
+        return 1
+    fi
 
     for cand in "${CANDIDATES[@]}"; do
         base="${cand%%|*}"
@@ -173,11 +206,11 @@ build_one() {   # build_one <abi>
         # 链接器不支持（老 NDK、或非 lld）就退回默认页大小——
         # 这一步失败不算失败，只是拿不到 16KB 兼容。
         for try_extra in "-Wl,-z,max-page-size=16384" ""; do
-            flags="$base $extra $try_extra"
+            flags="$base $extra $try_extra $SIZE_FLAGS"
             rm -f "$out"
             if ! $cc -O2 -std=c11 -Wall $flags $SEPOL_CFLAGS \
                     -DBOSS_DIR='"/data/adb/boss"' \
-                    -o "$out" $SRCS $SEPOL_SRCS -lm >"$WORK/$abi.log" 2>&1; then
+                    -o "$out" $SRCS "$rlib" $SEPOL_SRCS -lm >"$WORK/$abi.log" 2>&1; then
                 continue
             fi
             # 先修 TLS 对齐，再验收：顺序反了会把"可修的问题"误判成废品
@@ -192,6 +225,10 @@ build_one() {   # build_one <abi>
     if [ -z "$chosen" ]; then
         rm -f "$out"
         say "  $abi: ✗ 所有候选都没产出 ET_DYN（见 $WORK/$abi.log）"
+        # 必须把日志尾巴打出来。只留一句"没产出 ET_DYN"等于让下一位
+        # 从头猜——上一次的真实原因是"源码清单里混进了已删除的 policy.c"，
+        # 而日志里第一行就写着 multiple definition。
+        [ -f "$WORK/$abi.log" ] && tail -n 20 "$WORK/$abi.log" | sed 's/^/      /'
         return 1
     fi
 

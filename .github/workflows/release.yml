@@ -263,11 +263,22 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq gcc-aarch64-linux-gnu
+          # Rust 核心必须按目标架构另编一份。拿 x86_64 的 .a 去链 aarch64
+          # 会是一屏 "incompatible architecture"，而不是缺符号——很容易误判。
+          rustup target add aarch64-unknown-linux-gnu
           mkdir -p dist
           make static
           cp build/boss-static dist/boss-linux-x86_64
+          # 源码清单问 make：src/*.c 会把旧工作区残留的已删除文件
+          # （src/policy.c 之类）一起编进来，撞符号后发布构建直接红。
+          SRCS=$(make -s print-srcs)
+          RUSTFLAGS="-C linker=aarch64-linux-gnu-gcc" \
+            cargo build --release --target aarch64-unknown-linux-gnu \
+                        --manifest-path rust/Cargo.toml
           aarch64-linux-gnu-gcc -O2 -std=c11 -Wall -Wextra -DBOSS_NO_DLOPEN \
-            -static-pie -Isrc src/*.c -o dist/boss-linux-aarch64
+            -static-pie -Isrc $SRCS \
+            rust/target/aarch64-unknown-linux-gnu/release/libboss_core.a \
+            -o dist/boss-linux-aarch64
 
       - name: 冒烟测试仍然要过
         run: bash tools/smoke_test.sh
